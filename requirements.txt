@@ -1,0 +1,12 @@
+# Install PyTorch FIRST, matching your CUDA version, from https://pytorch.org/get-started/locally/
+#   e.g.  pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+# Then:   pip install -r requirements.txt && pip install -e .
+# This list grows step by step as we add face extraction, models and the app.
+numpy
+pandas
+pyyaml
+tqdm
+psutil
+soundfile
+huggingface_hub>=0.23
+kaggle

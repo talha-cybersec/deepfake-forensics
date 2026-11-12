@@ -1,0 +1,7 @@
+# All paths are relative to the project folder.
+datasets:
+  lavdf: data/raw/LAV-DF
+  dfdc: data/raw/DFDC
+  itw: data/raw/release_in_the_wild
+  asvspoof19la: data/raw/LA
+manifests: data/manifests

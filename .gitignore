@@ -1,0 +1,10 @@
+/data/
+/outputs/
+/checkpoints/
+*.zip
+*.ckpt
+*.pt
+__pycache__/
+*.egg-info/
+.venv/
+kaggle.json
