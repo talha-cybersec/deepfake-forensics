@@ -12,6 +12,9 @@ Before running, once per person:
 from __future__ import annotations
 
 import argparse
+import shutil
+import subprocess
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -25,6 +28,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "data/raw/LAV-DF"))
     ap.add_argument("--list", action="store_true", help="only list files and sizes")
+    # --keep-zips keeps the downloaded archive (.zip/.tar) after extracting
     ap.add_argument("--keep-zips", action="store_true")
     a = ap.parse_args()
     out = Path(a.out)
@@ -42,12 +46,22 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     snapshot_download(REPO, repo_type="dataset", local_dir=str(out), max_workers=4)
 
-    for z in sorted(out.rglob("*.zip")):
-        print(f"extracting {z.name} ...")
-        with zipfile.ZipFile(z) as zf:
-            zf.extractall(z.parent)
+    archives = sorted(list(out.rglob("*.zip")) + list(out.rglob("*.tar"))
+                      + list(out.rglob("*.tar.gz")) + list(out.rglob("*.tgz")))
+    for arc in archives:
+        print(f"extracting {arc.name} ({arc.stat().st_size / 1e9:.1f} GB) ...", flush=True)
+        if arc.suffix == ".zip":
+            with zipfile.ZipFile(arc) as zf:
+                zf.extractall(arc.parent)
+        elif shutil.which("tar"):
+            subprocess.run(["tar", "-xf", str(arc), "-C", str(arc.parent)], check=True)
+        else:
+            with tarfile.open(arc) as tf:
+                tf.extractall(arc.parent, filter="data")
         if not a.keep_zips:
-            z.unlink()
+            arc.unlink()
+    meta = sorted(out.rglob("metadata.json"), key=lambda m: len(m.parts))
+    print(f"metadata.json: {meta[0] if meta else 'NOT FOUND'}")
     print(f"done -> {out}")
 
 
