@@ -28,6 +28,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from dff.data.manifests import balanced_subset  # noqa: E402
 from dff.video import faces as F  # noqa: E402
 
 _det = None
@@ -62,14 +63,6 @@ def _work(job: dict) -> dict:
     return row
 
 
-def select(df: pd.DataFrame, per_class: int, seed: int) -> pd.DataFrame:
-    """Balanced, reproducible subset: up to per_class real + per_class fake videos."""
-    if per_class <= 0:
-        return df
-    parts = [g.sample(min(len(g), per_class), random_state=seed) for _, g in df.groupby("label")]
-    return pd.concat(parts).sort_values("sample_id")
-
-
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", required=True, choices=["lavdf", "dfdc"])
@@ -95,7 +88,7 @@ def main() -> int:
     df = pd.read_csv(ROOT / cfg_paths["manifests"] / f"{a.dataset}.csv")
     if a.split != "all":
         df = df[df["split"] == a.split]
-    df = select(df, a.per_class, a.seed)
+    df = balanced_subset(df, a.per_class, a.seed)
     df = df.iloc[a.shard::a.num_shards]
     if a.limit:
         df = df.head(a.limit)

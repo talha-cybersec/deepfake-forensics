@@ -242,6 +242,18 @@ def parse_asvspoof19la(root: Path) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=COLUMNS)
 
 
+def balanced_subset(df: pd.DataFrame, per_class: int, seed: int = 0) -> pd.DataFrame:
+    """Reproducible subset: up to per_class real + per_class fake rows (0 = keep all).
+
+    Every step that works on "the LAV-DF subset" (faces, audio, training) calls this with
+    the same arguments, so they all pick exactly the same videos.
+    """
+    if per_class <= 0:
+        return df
+    parts = [g.sample(min(len(g), per_class), random_state=seed) for _, g in df.groupby("label")]
+    return pd.concat(parts).sort_values("sample_id")
+
+
 # --------------------------------------------------------------------------------------
 # Checks
 # --------------------------------------------------------------------------------------
