@@ -74,6 +74,7 @@ class TrainAudio(Dataset):
         self.crop = int(crop_s * SR)
         self.augment = augment
         self.periods = [json.loads(p) for p in self.t["fake_periods"]]
+        self.seed = seed
         self.rng = np.random.default_rng(seed)
 
     def __len__(self):
@@ -93,6 +94,8 @@ class TrainAudio(Dataset):
         return np.clip(x, -1, 1).astype(np.float32)
 
     def __getitem__(self, i: int):
+        # fresh random stream per sample: differs per DataLoader worker and per epoch
+        self.rng = np.random.default_rng([self.seed, i, torch.initial_seed() % 2**32])
         row = self.t.iloc[i]
         x = load_audio(row["file"])
         n, periods, label = len(x), self.periods[i], int(row["label"])
