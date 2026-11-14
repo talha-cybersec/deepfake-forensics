@@ -51,8 +51,14 @@ class SSLSpoofDetector(nn.Module):
         self.ssl.freeze_feature_encoder()     # the CNN on raw samples stays as pre-trained
         if gradient_checkpointing:
             self.ssl.gradient_checkpointing_enable()
-        n_layers = self.ssl.config.num_hidden_layers + 1
         hidden = self.ssl.config.hidden_size
+        # Count the hidden-state outputs instead of assuming num_layers + 1: the count
+        # differs between model variants and transformers versions (XLS-R gives 26 on Kaggle).
+        was_training = self.ssl.training
+        self.ssl.eval()
+        with torch.no_grad():
+            n_layers = len(self.ssl(torch.zeros(1, SR), output_hidden_states=True).hidden_states)
+        self.ssl.train(was_training)
 
         self.layer_weights = nn.Parameter(torch.zeros(n_layers))
         self.proj = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, head_dim), nn.GELU(), nn.Dropout(0.1))
