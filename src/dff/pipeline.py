@@ -100,7 +100,13 @@ class Analyzer:
                                               gradient_checkpointing=False)
             else:
                 self.voice = SSLSpoofDetector(vck["ssl"], gradient_checkpointing=False)
-            self.voice.load_state_dict({k: v.float() for k, v in vck["model"].items()})
+            sd = {k: v.float() for k, v in vck["model"].items()}
+            own = self.voice.state_dict()
+            sd = {k: v for k, v in sd.items() if k in own or not k.endswith("masked_spec_embed")}
+            missing = [k for k in own if k not in sd and not k.endswith("masked_spec_embed")]
+            if missing:
+                raise RuntimeError(f"voice model weights missing: {missing[:5]}")
+            self.voice.load_state_dict(sd, strict=False)
             self.voice.to(dev).eval()
 
         lck = torch.load(d / "lipsync.pt", map_location="cpu", weights_only=False)

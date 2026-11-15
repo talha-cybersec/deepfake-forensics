@@ -41,7 +41,9 @@ def main() -> int:
         head_dim = 32
     else:
         from transformers import Wav2Vec2Config
-        cfg = Wav2Vec2Config.from_pretrained(v["args"]["ssl"], layerdrop=0.0, mask_time_prob=0.0)
+        # same settings as training (masking is only active in training mode, but the masking
+        # parameter must exist so the trained weights load exactly)
+        cfg = Wav2Vec2Config.from_pretrained(v["args"]["ssl"], layerdrop=0.0, mask_time_prob=0.05)
         head_dim = 256
     torch.save({"model": half(v["model"]), "ssl": v["args"]["ssl"], "ssl_config": cfg.to_dict(),
                 "head_dim": head_dim, "val": v.get("val")}, out / "voice.pt")

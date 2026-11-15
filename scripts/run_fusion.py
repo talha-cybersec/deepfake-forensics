@@ -47,8 +47,11 @@ def load(a):
     df = lav.join(v[["score_max", "score_mean"]].rename(columns={"score_max": "voice_max", "score_mean": "voice_mean"}),
                   how="inner").join(face, how="inner").join(lip, how="inner")
     print(f"test videos with all three branches: {len(df):,} (of {len(lav):,})")
-    face_frames = {sid: (f["frame_t"][i], f["frame_prob"][i]) for i, sid in enumerate(f["ids"])}
-    lip_frames = {sid: l["frame_prob"][i] for i, sid in enumerate(l["ids"])}
+    # read each array ONCE (indexing an NpzFile re-reads the whole array every time, and keeping
+    # a row of each fresh copy would hold one full copy per video in memory)
+    f_t, f_p, l_p = f["frame_t"], f["frame_prob"], l["frame_prob"]
+    face_frames = {sid: (f_t[i], f_p[i]) for i, sid in enumerate(f["ids"])}
+    lip_frames = {sid: l_p[i] for i, sid in enumerate(l["ids"])}
     return df, vframes, face_frames, lip_frames
 
 
