@@ -156,15 +156,21 @@ class Analyzer:
         return score_video(self.lip, mouths, wav, self.device)
 
     # ------------------------------------------------------------------ main entry
-    def analyze(self, path: str | Path, progress=None) -> Result:
+    def analyze(self, path: str | Path, progress=None, max_seconds: float | None = None,
+                detect_every: int = 2) -> Result:
+        """max_seconds: analyse only the start of long videos (used to keep large evaluations fast)."""
         path, notes, t0 = str(path), [], time.time()
         say = progress or (lambda frac, msg: None)
         fps = F.video_fps(path)
+        max_frames = int(max_seconds * fps) if max_seconds else None
 
         say(0.05, "Finding and tracking the face")
         dets, n = {}, -1
         for n, frame in enumerate(F.iter_frames(path)):
-            if n % 2 == 0:
+            if max_frames and n >= max_frames:
+                n -= 1
+                break
+            if n % detect_every == 0:
                 dets[n] = self.detector(frame)
         n_frames = n + 1
         if n_frames <= 0:
@@ -176,6 +182,8 @@ class Analyzer:
         say(0.25, "Extracting the sound track")
         try:
             wav = decode_with_ffmpeg(path, SR)
+            if max_seconds:
+                wav = wav[: int(max_seconds * SR)]
             if len(wav) < SR // 4:
                 wav = None
         except Exception:
@@ -228,5 +236,5 @@ class Analyzer:
             timeline={"Voice": tl_voice, "Face": tl_face, "Lip-sync": tl_lip, "Fusion": tl_fused},
             face_frames=face["frames"] if face else [], notes=notes,
             info={"duration_s": duration, "fps": fps, "frames": n_frames, "seconds_taken": time.time() - t0,
-                  "face_found_rate": float(detected[::2].mean()) if tracked is not None else 0.0},
+                  "face_found_rate": float(detected[::detect_every].mean()) if tracked is not None else 0.0},
         )
