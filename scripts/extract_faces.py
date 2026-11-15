@@ -65,7 +65,7 @@ def _work(job: dict) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dataset", required=True, choices=["lavdf", "dfdc"])
+    ap.add_argument("--dataset", required=True, choices=["lavdf", "dfdc", "mavos"])
     ap.add_argument("--split", required=True, help="train / val / test / smoke / all")
     ap.add_argument("--per-class", type=int, default=0, help="real and fake videos each (0 = all)")
     ap.add_argument("--shard", type=int, default=0)

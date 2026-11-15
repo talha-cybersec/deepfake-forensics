@@ -105,8 +105,8 @@ def frame_metrics(d: dict, frame_probs) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--faces", required=True)
-    ap.add_argument("--lavdf-csv", required=True)
+    ap.add_argument("--faces", required=True, nargs="+", help="first folder must hold the LAV-DF test split")
+    ap.add_argument("--lavdf-csv", "--manifests", dest="manifests", required=True, nargs="+")
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--epochs", type=int, default=30)
@@ -120,13 +120,18 @@ def main() -> int:
     targs = ck["args"]
     model = FrameDetector(targs["backbone"], pretrained=False)
     model.load_state_dict(ck["model"]); model.to(device).eval()
-    lavdf = pd.read_csv(a.lavdf_csv, usecols=["sample_id", "video_fake"])
-    faces = Path(a.faces)
+    lavdf = pd.concat([pd.read_csv(m, usecols=["sample_id", "video_fake"]) for m in a.manifests])
+    dirs = [Path(f) for f in a.faces]
 
+    def merge(parts):
+        return {k: (np.concatenate([p[k] for p in parts]) if k == "vlabel" else sum((p[k] for p in parts), []))
+                for k in parts[0]}
     data = {}
     for split in ("train", "val", "test"):
         print(f"embedding {split} ...", flush=True)
-        data[split] = embed_split(model, faces / split, lavdf, targs["size"], device)
+        srcs = dirs if split != "test" else dirs[:1]
+        data[split] = merge([embed_split(model, d / split, lavdf, targs["size"], device)
+                             for d in srcs if (d / split).exists()])
     del model; torch.cuda.empty_cache()
 
     width = max(len(t) for d in data.values() for t in d["t"])

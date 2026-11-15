@@ -51,8 +51,10 @@ def evaluate(index: pd.DataFrame, prob: np.ndarray) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--faces", required=True, help="folder holding train/ val/ test/ of .npz")
-    ap.add_argument("--lavdf-csv", required=True)
+    ap.add_argument("--faces", required=True, nargs="+", help="one or more folders holding train/ val/ of .npz")
+    ap.add_argument("--lavdf-csv", "--manifests", dest="manifests", required=True, nargs="+",
+                    help="manifest CSV(s) with sample_id, video_fake, label")
+    ap.add_argument("--init", default=None, help="start from this checkpoint (fine-tuning)")
     ap.add_argument("--out", default=str(ROOT / "outputs/face"))
     ap.add_argument("--backbone", default="tf_efficientnet_b4.ns_jft_in1k")
     ap.add_argument("--no-pretrained", action="store_true")
@@ -72,23 +74,31 @@ def main() -> int:
     torch.manual_seed(a.seed); np.random.seed(a.seed)
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    faces = Path(a.faces)
-
-    train = build_index(faces / "train", a.lavdf_csv, out / "index_train.csv")
-    val = build_index(faces / "val", a.lavdf_csv, out / "index_val.csv")
-    keep = pd.Series(val["sample_id"].unique()).sample(min(a.val_videos, val["sample_id"].nunique()), random_state=0)
-    val = val[val["sample_id"].isin(keep)]
+    manifest = out / "manifest_all.csv"
+    pd.concat([pd.read_csv(m, usecols=["sample_id", "video_fake", "label"]) for m in a.manifests]).to_csv(manifest, index=False)
+    trains, vals = [], []
+    for i, fdir in enumerate(map(Path, a.faces)):
+        tr = build_index(fdir / "train", manifest, out / f"index_train_{i}.csv").assign(source=i)
+        va = build_index(fdir / "val", manifest, out / f"index_val_{i}.csv").assign(source=i)
+        keep = pd.Series(va["sample_id"].unique()).sample(min(a.val_videos, va["sample_id"].nunique()), random_state=0)
+        trains.append(tr); vals.append(va[va["sample_id"].isin(keep)])
+        print(f"source {i} ({fdir}): {len(tr):,} train crops, {va['sample_id'].nunique():,} val videos")
+    train, val = pd.concat(trains, ignore_index=True), pd.concat(vals, ignore_index=True)
     print(f"train crops {len(train):,} (fake {train['label'].mean():.1%}) from {train['sample_id'].nunique():,} videos")
     print(f"val crops {len(val):,} from {val['sample_id'].nunique():,} videos")
 
     steps = a.steps_per_epoch or len(train) // a.batch
-    w = 1.0 / train["label"].map(train["label"].value_counts()).to_numpy()  # real and fake frames equally often
+    cell = train["source"].astype(str) + ":" + train["label"].astype(str)
+    w = 1.0 / cell.map(cell.value_counts()).to_numpy()  # every (dataset, real/fake) cell equally often
     sampler = WeightedRandomSampler(w, steps * a.batch, replacement=True)
     loader = DataLoader(FaceFrames(train, a.size, augment=True, seed=a.seed), batch_size=a.batch, sampler=sampler,
                         num_workers=a.workers, drop_last=True, pin_memory=device.type == "cuda",
                         persistent_workers=a.workers > 0)
 
-    model = FrameDetector(a.backbone, pretrained=not a.no_pretrained).to(device)
+    model = FrameDetector(a.backbone, pretrained=not a.no_pretrained and not a.init).to(device)
+    if a.init:
+        model.load_state_dict(torch.load(a.init, map_location="cpu", weights_only=False)["model"])
+        print(f"fine-tuning from {a.init}")
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     total, warm = a.epochs * steps, max(1, int(0.03 * a.epochs * steps))
     sched = torch.optim.lr_scheduler.LambdaLR(
@@ -124,7 +134,13 @@ def main() -> int:
             if (time.time() - t_start) / 3600 > a.max_hours:
                 print("time limit reached"); break
 
-        res = evaluate(val, predict(net, val, a.size, a.batch * 2, a.workers, device))
+        prob = predict(net, val, a.size, a.batch * 2, a.workers, device)
+        per = {i: evaluate(val[val["source"] == i], prob[(val["source"] == i).to_numpy()]) for i in sorted(val["source"].unique())}
+        res = per[0] if len(per) == 1 else {"frame": {"auc": float(np.mean([r["frame"]["auc"] for r in per.values()])),
+                                                      "eer": float(np.mean([r["frame"]["eer"] for r in per.values()]))},
+                                            "video": {"auc": float(np.mean([r["video"]["auc"] for r in per.values()])),
+                                                      "eer": float(np.mean([r["video"]["eer"] for r in per.values()]))},
+                                            "per_source": per}
         score = (res["frame"]["auc"] + res["video"]["auc"]) / 2
         row = {"epoch": epoch, "train_loss": run / max(n, 1), "val_frame_auc": res["frame"]["auc"],
                "val_frame_eer": res["frame"]["eer"], "val_video_auc": res["video"]["auc"],

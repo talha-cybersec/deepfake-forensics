@@ -4,4 +4,5 @@ datasets:
   dfdc: data/raw/DFDC
   itw: data/raw/release_in_the_wild
   asvspoof19la: data/raw/LA
+  mavos: data/raw/MAVOS
 manifests: data/manifests
