@@ -45,8 +45,12 @@ def main() -> int:
     parts = []
     for split, n in (("train", a.per_cell), ("val", a.val_per_cell)):
         m = meta[meta["split_"] == split]
-        keys = ["label", "generative_method", "language"]
-        parts += [g.sample(min(len(g), n), random_state=a.seed) for _, g in m.groupby(keys)]
+        for (label, lang), g in m.groupby(["label", "language"]):
+            if label == 1:      # n per generator in this language
+                parts += [gg.sample(min(len(gg), n), random_state=a.seed) for _, gg in g.groupby("generative_method")]
+            else:               # as many real videos as fakes in this language, so the classes stay balanced
+                n_fake_gens = m[(m["label"] == 1) & (m["language"] == lang)]["generative_method"].nunique()
+                parts.append(g.sample(min(len(g), n * max(1, n_fake_gens)), random_state=a.seed))
     pick = pd.concat(parts).reset_index(drop=True)
     print(f"downloading {len(pick)} videos")
 
