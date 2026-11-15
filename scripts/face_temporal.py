@@ -37,6 +37,9 @@ from dff.video.face_model import FrameDetector, TemporalHead  # noqa: E402
 def embed_split(model, split_dir: Path, lavdf: pd.DataFrame, size: int, device, batch_videos: int = 16) -> dict:
     files = sorted(f for f in split_dir.glob("*.npz") if not f.name.endswith(".tmp.npz"))
     vf = lavdf.set_index("sample_id")["video_fake"]
+    # videos without fake segments: every frame takes the video's face label (see face_data.build_index)
+    whole = set(lavdf.loc[(lavdf["fake_periods"].fillna("[]") == "[]") & (lavdf["video_fake"] >= 0), "sample_id"]) \
+        if "fake_periods" in lavdf else set()
     ids, embs, probs, times, labels, vlabels = [], [], [], [], [], []
     from concurrent.futures import ThreadPoolExecutor
     pool = ThreadPoolExecutor(8)
@@ -45,7 +48,10 @@ def embed_split(model, split_dir: Path, lavdf: pd.DataFrame, size: int, device, 
         z = np.load(f)
         n = len(z["frame_label"])
         imgs = [to_tensor(load_crop(str(f), i), size) for i in range(n)]
-        return f.stem, torch.stack(imgs), z["frame_idx"] / float(z["fps"]), z["frame_label"]
+        lab = z["frame_label"]
+        if f.stem in whole:
+            lab = np.full(len(lab), int(vf[f.stem]), np.int8)
+        return f.stem, torch.stack(imgs), z["frame_idx"] / float(z["fps"]), lab
 
     t0 = time.time()
     for b in range(0, len(files), batch_videos):
@@ -120,7 +126,8 @@ def main() -> int:
     targs = ck["args"]
     model = FrameDetector(targs["backbone"], pretrained=False)
     model.load_state_dict(ck["model"]); model.to(device).eval()
-    lavdf = pd.concat([pd.read_csv(m, usecols=["sample_id", "video_fake"]) for m in a.manifests])
+    lavdf = pd.concat([pd.read_csv(m, usecols=lambda c: c in ("sample_id", "video_fake", "fake_periods"))
+                       for m in a.manifests])
     dirs = [Path(f) for f in a.faces]
 
     def merge(parts):

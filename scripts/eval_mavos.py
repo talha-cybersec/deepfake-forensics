@@ -108,7 +108,9 @@ def main() -> int:
     rows, t0 = [], time.time()
     for k, (fut, (_, r)) in enumerate(zip(futures, pick.iterrows())):
         local = fut.result()
+        to01 = lambda v: int(str(v).lower() in ("1", "true", "fake"))
         row = {"video_path": r["video_path"], "label": int(r["label"]), "protocol": r["protocol"],
+               "video_fake": to01(r.get("video_fake", r["label"])), "audio_fake": to01(r.get("audio_fake", 0)),
                "language": r.get("language", ""), "generative_method": r.get("generative_method", "")}
         if local is None:
             row["error"] = "download failed"
@@ -147,6 +149,14 @@ def main() -> int:
         res["by_generator"][gen] = metrics.summary(pd.concat([reals["label"], g["label"]]), pd.concat([reals["prob"], g["prob"]]))
     for lang, g in ok.groupby("language"):
         res["by_language"][lang] = block(g)
+    res["by_fake_type"] = {}
+    for kind, q in (("face_only", "video_fake==1 and audio_fake==0"), ("voice_only", "video_fake==0 and audio_fake==1"),
+                    ("both", "video_fake==1 and audio_fake==1")):
+        sub = pd.concat([reals, ok[ok["label"] == 1].query(q)])
+        if sub["label"].nunique() == 2:
+            res["by_fake_type"][kind] = {"fusion": metrics.summary(sub["label"], sub["prob"]),
+                                         **{b: metrics.auc(sub.loc[sub[b].notna(), "label"], sub.loc[sub[b].notna(), b])
+                                            for b in ("voice", "face", "lip")}}
     for b in ("voice", "face", "lip"):
         d = ok[ok[b].notna()]
         res["branches"][b] = metrics.summary(d["label"], d[b]) if len(d) else None

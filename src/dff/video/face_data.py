@@ -31,8 +31,16 @@ def build_index(faces_split_dir: str | Path, lavdf_csv: str | Path | None = None
             rows.append((str(f), f.stem, i, int(lab[i]), float(idx[i]) / fps))
     df = pd.DataFrame(rows, columns=["npz", "sample_id", "crop", "label", "t"])
     if lavdf_csv:
-        m = pd.read_csv(lavdf_csv, usecols=["sample_id", "video_fake", "label"]).rename(columns={"label": "clip_label"})
+        cols = pd.read_csv(lavdf_csv, nrows=0).columns
+        use = ["sample_id", "video_fake", "label"] + (["fake_periods"] if "fake_periods" in cols else [])
+        m = pd.read_csv(lavdf_csv, usecols=use).rename(columns={"label": "clip_label"})
         df = df.merge(m, on="sample_id", how="left")
+        # Without fake segments (e.g. MAVOS-DD) every crop takes the video's FACE label, so a
+        # voice-only fake (real face) is a real example for the face model.
+        if "fake_periods" in df:
+            whole = (df["fake_periods"].fillna("[]") == "[]") & (df["video_fake"] >= 0)
+            df.loc[whole, "label"] = df.loc[whole, "video_fake"].astype(int)
+            df = df.drop(columns=["fake_periods"])
     if cache:
         df.to_csv(cache, index=False)
     return df

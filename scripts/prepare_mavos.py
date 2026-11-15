@@ -30,12 +30,23 @@ def main() -> int:
     ap.add_argument("--val-per-cell", type=int, default=8)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--relabel", default=None,
+                    help="only fix video_fake/audio_fake of an existing mavos.csv from the metadata, then exit")
     a = ap.parse_args()
 
     cfg = yaml.safe_load((ROOT / "configs/paths.yaml").read_text())
     root = ROOT / cfg["datasets"]["mavos"]
     root.mkdir(parents=True, exist_ok=True)
     meta, available = load_metadata(Path("/tmp/mavos_meta"))
+    to01 = lambda c: meta[c].astype(str).str.lower().isin(["1", "true", "fake"]).astype(int) if c in meta else None
+    if a.relabel:
+        man = pd.read_csv(a.relabel)
+        lab = pd.DataFrame({"path": meta["video_path"], "vf": to01("video_fake"), "af": to01("audio_fake")})
+        man = man.drop(columns=["video_fake", "audio_fake"]).merge(lab, on="path", how="left") \
+                 .rename(columns={"vf": "video_fake", "af": "audio_fake"})
+        man.to_csv(a.relabel, index=False)
+        print(f"relabelled {a.relabel}:\n" + man.groupby(["label", "video_fake", "audio_fake"]).size().to_string())
+        return 0
     meta["label"] = meta["label"].astype(str).str.lower().map(lambda s: 1 if s in ("fake", "1", "true") else 0)
     meta["split_"] = meta["split"].astype(str).str.lower().replace({"validation": "val", "valid": "val", "dev": "val"})
     if available:
@@ -69,8 +80,8 @@ def main() -> int:
     man = pd.DataFrame({
         "dataset": "mavos", "sample_id": [sid(p) for p in pick["video_path"]], "path": pick["video_path"],
         "modality": "av", "split": pick["split_"], "label": pick["label"],
-        "video_fake": pick["label"],          # MAVOS fakes are visual generations / swaps
-        "audio_fake": -1, "fake_periods": "[]", "group": pick["video_path"], "duration": float("nan"),
+        "video_fake": to01("video_fake").loc[pick.index] if "video_fake" in pick else pick["label"],
+        "audio_fake": to01("audio_fake").loc[pick.index] if "audio_fake" in pick else -1, "fake_periods": "[]", "group": pick["video_path"], "duration": float("nan"),
         "source_attack": pick["generative_method"].astype(str)})
     out = ROOT / cfg["manifests"] / "mavos.csv"
     out.parent.mkdir(parents=True, exist_ok=True)

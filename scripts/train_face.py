@@ -75,7 +75,8 @@ def main() -> int:
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     manifest = out / "manifest_all.csv"
-    pd.concat([pd.read_csv(m, usecols=["sample_id", "video_fake", "label"]) for m in a.manifests]).to_csv(manifest, index=False)
+    pd.concat([pd.read_csv(m, usecols=lambda c: c in ("sample_id", "video_fake", "label", "fake_periods"))
+               for m in a.manifests]).to_csv(manifest, index=False)
     trains, vals = [], []
     for i, fdir in enumerate(map(Path, a.faces)):
         tr = build_index(fdir / "train", manifest, out / f"index_train_{i}.csv").assign(source=i)
