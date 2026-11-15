@@ -30,10 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from dff import metrics  # noqa: E402
+from dff.lipsync.infer import audio_window, score_video  # noqa: E402
 from dff.lipsync.model import FPS, SR, LipSyncNet  # noqa: E402
-
-SPF = SR // FPS  # audio samples per video frame (640)
-
 
 def load_wav(path: str) -> np.ndarray:
     import soundfile as sf
@@ -55,16 +53,6 @@ def frame_fake(periods: list, t: np.ndarray) -> np.ndarray:
     for s, e in periods:
         out[(t >= s) & (t < e)] = 1
     return out
-
-
-def audio_window(wav: np.ndarray, start_frame: int, n: int) -> np.ndarray:
-    a0, length = start_frame * SPF, n * SPF
-    seg = wav[max(a0, 0): max(a0, 0) + length]
-    if a0 < 0:
-        seg = np.concatenate([np.zeros(-a0, np.float32), seg])[:length]
-    if len(seg) < length:
-        seg = np.pad(seg, (0, length - len(seg)))
-    return seg.astype(np.float32)
 
 
 class Windows(Dataset):
@@ -118,29 +106,6 @@ class Videos(Dataset):
     def __getitem__(self, i):
         row = self.t.iloc[i]
         return row["sample_id"], np.load(row["mouth"]), load_wav(row["audio"])
-
-
-@torch.no_grad()
-def score_video(model, mouths: np.ndarray, wav: np.ndarray, device, win: int = 50, hop: int = 25) -> dict:
-    n = len(mouths)
-    if n < win:
-        idx = np.minimum(np.arange(win), n - 1)
-        mouths, starts = mouths[idx], [0]
-    else:
-        starts = list(range(0, n - win + 1, hop))
-        if starts[-1] + win < n:
-            starts.append(n - win)
-    M = torch.from_numpy(np.stack([mouths[s:s + win] for s in starts])).to(device)
-    A = torch.from_numpy(np.stack([audio_window(wav, s, win) for s in starts])).to(device)
-    with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=device.type == "cuda"):
-        c, f, sim = model(M, A)
-    c, f, sim = torch.sigmoid(c.float()).cpu().numpy(), torch.sigmoid(f.float()).cpu().numpy(), sim.float().cpu().numpy()
-    acc, accs, cnt = np.zeros(max(n, win)), np.zeros(max(n, win)), np.zeros(max(n, win))
-    for k, s in enumerate(starts):
-        acc[s:s + win] += f[k]; accs[s:s + win] += sim[k]; cnt[s:s + win] += 1
-    cnt = np.maximum(cnt, 1)
-    return {"clip_max": float(c.max()), "clip_mean": float(c.mean()),
-            "frame_prob": (acc / cnt)[:n].astype(np.float32), "sync": (accs / cnt)[:n].astype(np.float32)}
 
 
 def predict_split(model, t: pd.DataFrame, device, workers: int) -> dict:

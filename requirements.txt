@@ -16,3 +16,4 @@ scikit-learn
 transformers
 timm
 matplotlib
+gradio
