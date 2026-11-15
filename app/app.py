@@ -60,10 +60,10 @@ def branches_html(r) -> str:
     return "<div>" + "".join(rows) + "</div>"
 
 
-def analyze(video_path, progress=gr.Progress()):
+def analyze(video_path, max_seconds, progress=gr.Progress()):
     if not video_path:
         raise gr.Error("Please upload a video first.")
-    r = ANALYZER.analyze(video_path, progress=lambda f, m: progress(f, desc=m))
+    r = ANALYZER.analyze(video_path, progress=lambda f, m: progress(f, desc=m), max_seconds=float(max_seconds))
     fig = timeline_figure(r)
     gallery = []
     for t, rgb, heat, p in r.face_frames:
@@ -83,6 +83,8 @@ def build_ui() -> gr.Blocks:
         with gr.Row():
             with gr.Column(scale=4):
                 video = gr.Video(label="Video to analyse", sources=["upload"])
+                max_seconds = gr.Slider(10, 300, value=60, step=10, label="Seconds to analyse (from the start)",
+                                        info="Longer = slower on a laptop CPU (about 1 min per 60 s of video)")
                 run = gr.Button("Analyse video", variant="primary", size="lg")
             with gr.Column(scale=6):
                 verdict = gr.HTML()
@@ -93,7 +95,7 @@ def build_ui() -> gr.Blocks:
                                     label="Suspicious segments", interactive=False)
             report = gr.File(label="Download PDF report")
         gallery = gr.Gallery(label="Most suspicious face frames and model heatmaps", columns=4, height=330)
-        run.click(analyze, inputs=video, outputs=[verdict, branches, timeline, segments, gallery, report])
+        run.click(analyze, inputs=[video, max_seconds], outputs=[verdict, branches, timeline, segments, gallery, report])
         gr.Markdown("<small>Scores are probabilities from machine-learning models, not proof. "
                     "Models: XLS-R voice detector, EfficientNet-B4 + temporal transformer face detector, "
                     "audio-visual lip-sync network, logistic fusion.</small>")
