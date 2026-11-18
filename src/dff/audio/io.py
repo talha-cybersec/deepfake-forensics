@@ -43,3 +43,26 @@ def load_audio(path: str | Path, sr: int = SR) -> np.ndarray:
         x, sr_in = sf.read(str(path), dtype="float32", always_2d=True)
         return _resample(x.mean(1), sr_in, sr)
     return decode_with_ffmpeg(path, sr)
+
+
+def speech_activity(x: np.ndarray, sr: int = SR) -> dict:
+    """Rough voice-activity check: how much of the clip contains speech-like sound.
+
+    A 25 ms frame counts as speech when its 300-3400 Hz (speech band) energy is at least
+    12 dB above the clip's noise floor, the speech band holds most of the frame's energy
+    (wind and engine rumble sit below 300 Hz) and it is not near-silence.
+    """
+    win, hop = int(0.025 * sr), int(0.010 * sr)
+    if len(x) < win:
+        return {"speech_fraction": 0.0, "speech_seconds": 0.0}
+    n = 1 + (len(x) - win) // hop
+    idx = np.arange(win)[None, :] + hop * np.arange(n)[:, None]
+    frames = x[idx] * np.hanning(win)[None, :]
+    spec = np.abs(np.fft.rfft(frames, axis=1)) ** 2
+    f = np.fft.rfftfreq(win, 1 / sr)
+    band = spec[:, (f >= 300) & (f <= 3400)].sum(1)
+    total = spec.sum(1) + 1e-12
+    floor = np.percentile(band, 10) + 1e-12
+    level_db = 10 * np.log10(band / win + 1e-12)
+    speech = (band > floor * 10 ** 1.2) & (band / total > 0.45) & (level_db > -70)
+    return {"speech_fraction": float(speech.mean()), "speech_seconds": float(speech.sum() * hop / sr)}

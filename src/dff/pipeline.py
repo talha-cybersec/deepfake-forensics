@@ -19,7 +19,7 @@ import numpy as np
 import torch
 
 from dff import fusion as FU
-from dff.audio.io import SR, decode_with_ffmpeg
+from dff.audio.io import SR, decode_with_ffmpeg, speech_activity
 from dff.audio.model import SSLSpoofDetector, score_clip
 from dff.lipsync.infer import score_video
 from dff.lipsync.model import LipSyncNet
@@ -73,6 +73,12 @@ def overlay(rgb: np.ndarray, cam: np.ndarray) -> np.ndarray:
 
 
 class Analyzer:
+    # reliability limits (pixels = face box side in the original video)
+    MIN_FACE_PX = 40          # below this the face model sees mostly blur
+    MIN_LIP_FACE_PX = 80      # mouth crop needs ~45+ real pixels to read lip motion
+    MIN_FACE_FOUND = 0.6      # the face must be visible most of the time for lip-sync
+    MIN_SPEECH_S = 0.5        # voice / lip-sync need some actual speech
+    MIN_LIP_SPEECH = 0.15     # ... and lip-sync needs speech in a fair part of the clip
     def __init__(self, model_dir: str | Path, device: str | None = None, load_voice: bool = True):
         d = Path(model_dir)
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -197,44 +203,68 @@ class Analyzer:
         if wav is None:
             notes.append("No usable sound track: voice and lip-sync checks skipped.")
 
+        # ---- reliability checks: a detector only votes where it is in its competence ----
+        speech = speech_activity(wav) if wav is not None else {"speech_fraction": 0.0, "speech_seconds": 0.0}
+        face_px, found = 0.0, 0.0
+        if tracked is not None:
+            boxes, lms, detected = tracked
+            sides = np.maximum(boxes[:, 2] - boxes[:, 0], boxes[:, 3] - boxes[:, 1])
+            face_px = float(np.median(sides[detected])) if detected.any() else 0.0
+            found = float(detected[::detect_every].mean())
+
         face = None
         if tracked is None:
             notes.append("No face found: face and lip-sync checks skipped.")
+        elif face_px < self.MIN_FACE_PX:
+            notes.append(f"Face too small ({face_px:.0f} px, needs {self.MIN_FACE_PX}+): face check skipped.")
         else:
-            boxes, lms, detected = tracked
             say(0.35, "Checking the face (16 frames + heatmaps)")
             face = self._face(path, n_frames, fps, boxes, lms)
 
         voice = None
         if wav is not None:
-            say(0.55, "Checking the voice")
-            voice = self._voice(wav)
-            if voice is None:
-                notes.append("Voice model not installed: voice check skipped.")
+            if speech["speech_seconds"] < self.MIN_SPEECH_S:
+                notes.append(f"Almost no speech in the sound ({speech['speech_seconds']:.1f} s): voice check skipped.")
+            else:
+                say(0.55, "Checking the voice")
+                voice = self._voice(wav)
+                if voice is None:
+                    notes.append("Voice model not installed: voice check skipped.")
 
         lip = None
         if wav is not None and tracked is not None:
-            say(0.75, "Checking lip-sync")
-            lip = self._lip_score(path, boxes, lms, wav, fps)
+            why = []
+            if face_px < self.MIN_LIP_FACE_PX:
+                why.append(f"face too small for lip reading ({face_px:.0f} px, needs {self.MIN_LIP_FACE_PX}+)")
+            if speech["speech_fraction"] < self.MIN_LIP_SPEECH or speech["speech_seconds"] < self.MIN_SPEECH_S:
+                why.append(f"too little speech ({speech['speech_fraction']:.0%} of the clip)")
+            if found < self.MIN_FACE_FOUND:
+                why.append(f"face visible in only {found:.0%} of frames")
+            if why:
+                notes.append("Lip-sync check skipped: " + "; ".join(why) + ".")
+            else:
+                say(0.75, "Checking lip-sync")
+                lip = self._lip_score(path, boxes, lms, wav, fps)
 
         say(0.92, "Combining the evidence")
         scores = {"voice_max": voice["score_max"] if voice else 0.5, "voice_mean": voice["score_mean"] if voice else 0.5,
                   "face_temporal": face["video_prob"] if face else 0.5, "face_mean": face["mean_prob"] if face else 0.5,
                   "lip_max": lip["clip_max"] if lip else 0.5, "lip_mean": lip["clip_mean"] if lip else 0.5}
-        prob = self.fusion.video_prob(scores)
+        ran = [b for b, r in (("voice", voice), ("face", face), ("lip", lip)) if r is not None]
+        prob, threshold = self.fusion.decide(scores, ran) if ran else (0.5, self.fusion.threshold)
         nan = np.full(len(grid_t), np.nan)
         tl_voice = FU.voice_on_grid(voice["frame_prob"], grid_t) if voice else nan
         tl_face = FU.face_on_grid(face["t"], face["frame_prob"], grid_t) if face else nan
         tl_lip = np.interp(grid_t, (np.arange(len(lip["frame_prob"])) + 0.5) / 25, lip["frame_prob"]) if lip else nan
         tl_fused = self.fusion.frame_prob(tl_voice, tl_face, tl_lip)
         segments = [s for s in FU.segments_from_scores(tl_fused, thresholds=(0.5, 0.7, 0.9)) if s[2] >= 0.5]
-        verdict = "FAKE" if prob >= self.fusion.threshold else "REAL"
+        verdict = "FAKE" if prob >= threshold else "REAL"
         if face is None and voice is None and lip is None:
             verdict = "INCONCLUSIVE"
-            notes.append("Nothing could be checked (no face and no sound), so no verdict is given.")
+            notes.append("No detector could be used reliably on this video, so no verdict is given.")
         say(1.0, "Done")
         return Result(
-            verdict=verdict, fake_probability=prob, threshold=self.fusion.threshold,
+            verdict=verdict, fake_probability=prob, threshold=threshold,
             branch_scores={"Voice": scores["voice_max"] if voice else None,
                            "Face": scores["face_temporal"] if face else None,
                            "Lip-sync": scores["lip_max"] if lip else None},
@@ -242,5 +272,6 @@ class Analyzer:
             timeline={"Voice": tl_voice, "Face": tl_face, "Lip-sync": tl_lip, "Fusion": tl_fused},
             face_frames=face["frames"] if face else [], notes=notes,
             info={"duration_s": duration, "fps": fps, "frames": n_frames, "seconds_taken": time.time() - t0,
-                  "face_found_rate": float(detected[::detect_every].mean()) if tracked is not None else 0.0},
+                  "face_found_rate": found, "face_px": face_px, "speech_fraction": speech["speech_fraction"],
+                  "speech_seconds": speech["speech_seconds"], "detectors_used": ran},
         )

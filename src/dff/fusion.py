@@ -132,9 +132,35 @@ def save_model(path: str | Path, video_lr, video_scaler, threshold: float, frame
     Path(path).write_text(json.dumps(d, indent=1))
 
 
+BRANCH_FEATURES = {"voice": ["voice_max", "voice_mean"], "face": ["face_temporal", "face_mean"],
+                   "lip": ["lip_max", "lip_mean"]}
+
+
+def subset_key(branches) -> str:
+    return "+".join(b for b in ("voice", "face", "lip") if b in branches)
+
+
 class FusionModel:
+    """Clip-level fusion. When a detector is skipped (no face, no speech, face too small ...) the
+    verdict uses a fusion model fitted on exactly the detectors that ran ('subsets' in the json),
+    instead of pretending the skipped one said 50%."""
+
     def __init__(self, path: str | Path):
         self.d = json.loads(Path(path).read_text())
+
+    @staticmethod
+    def _apply(m: dict, scores: dict) -> float:
+        x = logit([scores[k] for k in m["features"]])
+        z = (x - np.array(m["mean"])) / np.array(m["scale"])
+        return float(sigmoid(z @ np.array(m["coef"]) + m["intercept"]))
+
+    def decide(self, scores: dict, branches) -> tuple[float, float]:
+        """(probability of manipulation, decision threshold) from the detectors in `branches`."""
+        key = subset_key(branches)
+        sub = self.d.get("subsets", {}).get(key)
+        if sub is not None:
+            return self._apply(sub, scores), float(sub["threshold"])
+        return self.video_prob(scores), self.threshold
 
     def video_prob(self, scores: dict) -> float:
         x = logit([scores[k] for k in self.d["video_features"]])
