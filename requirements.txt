@@ -17,3 +17,4 @@ transformers
 timm
 matplotlib
 gradio
+imageio-ffmpeg

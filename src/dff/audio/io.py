@@ -23,11 +23,21 @@ def _resample(x: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
     return resample_poly(x, sr_out // g, sr_in // g).astype(np.float32)
 
 
+def ffmpeg_exe() -> str:
+    """System ffmpeg if installed, otherwise the copy bundled with the imageio-ffmpeg package."""
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        raise RuntimeError("ffmpeg not found: run  pip install imageio-ffmpeg  (or Windows: winget install Gyan.FFmpeg)")
+
+
 def decode_with_ffmpeg(path: str | Path, sr: int = SR) -> np.ndarray:
     """Decode any audio/video file to mono float32 at `sr` using ffmpeg."""
-    if shutil.which("ffmpeg") is None:
-        raise RuntimeError("ffmpeg not found; install it (Kaggle has it, Windows: winget install Gyan.FFmpeg)")
-    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path),
+    cmd = [ffmpeg_exe(), "-nostdin", "-loglevel", "error", "-i", str(path),
            "-vn", "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"]
     res = subprocess.run(cmd, capture_output=True)
     if res.returncode != 0:
