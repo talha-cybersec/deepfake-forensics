@@ -46,5 +46,5 @@ def score_video(model, mouths: np.ndarray, wav: np.ndarray, device, win: int = 5
     for k, s in enumerate(starts):
         acc[s:s + win] += f[k]; accs[s:s + win] += sim[k]; cnt[s:s + win] += 1
     cnt = np.maximum(cnt, 1)
-    return {"clip_max": float(c.max()), "clip_mean": float(c.mean()),
+    return {"clip_max": float(c.max()), "clip_mean": float(c.mean()), "windows": list(zip(starts, np.ravel(c).tolist())),
             "frame_prob": (acc / cnt)[:n].astype(np.float32), "sync": (accs / cnt)[:n].astype(np.float32)}

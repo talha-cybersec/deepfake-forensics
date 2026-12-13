@@ -1,9 +1,15 @@
 """End-to-end analysis of one video file: the engine behind the web app and the MAVOS-DD test.
 
-    video -> face track (YuNet) -> 16 face crops -> face model + temporal model + Grad-CAM
+    video -> every face tracked (YuNet) -> per person: 16 face crops -> face model + temporal model
           -> sound track (ffmpeg) -> voice model (whole clip + every 20 ms)
-          -> mouth crops (every frame) + sound -> lip-sync model
+          -> per person: mouth crops (every frame) + sound -> lip-sync model
+          -> active-speaker logic (who is talking? off-screen voice? lips not matching?)
           -> fusion -> verdict, confidence, fake segments [start, end], per-branch timelines
+
+Multi-person mode: every face big enough is checked on its own (Person 1, 2, ... numbered left
+to right). The voice is matched to whichever face is speaking at that moment, so a second
+person or a voice from behind the camera no longer looks like a lip-sync fake. With a single
+person the result is the same as the original single-face pipeline.
 
 Every branch is optional: a video without a face or without sound still gets a verdict from
 the branches that can run, and the result says which ones were skipped and why.
@@ -21,10 +27,12 @@ import torch
 from dff import fusion as FU
 from dff.audio.io import SR, decode_with_ffmpeg, speech_activity
 from dff.audio.model import SSLSpoofDetector, score_clip
+from dff.lipsync import speakers as SP
 from dff.lipsync.infer import score_video
 from dff.lipsync.model import LipSyncNet
 from dff.lipsync.mouths import mouth_transform
 from dff.video import faces as F
+from dff.video.people import runs, track_all_faces
 from dff.video.face_data import to_tensor
 from dff.video.face_model import FrameDetector, TemporalHead
 
@@ -41,6 +49,8 @@ class Result:
     face_frames: list = field(default_factory=list)   # [(t, crop_rgb, heatmap_overlay_rgb, prob)]
     notes: list = field(default_factory=list)
     info: dict = field(default_factory=dict)
+    persons: list = field(default_factory=list)       # one dict per tracked face (see Analyzer._person_rows)
+    speakers: list = field(default_factory=list)      # [(start_s, end_s, "Person 1 speaking" / "off-screen voice" ...)]
 
 
 class GradCAM:
@@ -76,7 +86,7 @@ class Analyzer:
     # reliability limits (pixels = face box side in the original video)
     MIN_FACE_PX = 40          # below this the face model sees mostly blur
     MIN_LIP_FACE_PX = 80      # mouth crop needs ~45+ real pixels to read lip motion
-    MIN_FACE_FOUND = 0.6      # the face must be visible most of the time for lip-sync
+    MIN_LIP_RUN_S = 2.0       # lip-sync needs the face on screen for 2 s at a stretch (one model window)
     MIN_SPEECH_S = 0.5        # voice / lip-sync need some actual speech
     MIN_LIP_SPEECH = 0.15     # ... and lip-sync needs speech in a fair part of the clip
     def __init__(self, model_dir: str | Path, device: str | None = None, load_voice: bool = True):
@@ -122,14 +132,7 @@ class Analyzer:
         self.fusion = FU.FusionModel(d / "fusion_model.json")
 
     # ------------------------------------------------------------------ branches
-    def _face(self, path, n_frames, fps, boxes, lms):
-        idx = np.unique(np.linspace(0, n_frames - 1, 16).round().astype(int))
-        want, crops = set(idx.tolist()), {}
-        for i, frame in enumerate(F.iter_frames(path)):
-            if i in want:
-                crops[i], _ = F.square_crop(frame, boxes[i], 1.3, self.face_size)
-            if i >= idx[-1]:
-                break
+    def _face_batch(self, crops: dict, idx: np.ndarray, fps: float) -> dict:
         idx = np.array([i for i in idx if i in crops])
         x = torch.stack([to_tensor(crops[i], self.face_size) for i in idx]).to(self.device)
         with torch.no_grad():
@@ -147,25 +150,78 @@ class Analyzer:
         return {"video_prob": v_prob, "mean_prob": float(p_frame.mean()), "t": idx / fps, "frame_prob": f_prob,
                 "frames": frames}
 
+    def _faces(self, path, fps, tracks) -> list[dict]:
+        """Face model for every person, one decoding pass: 16 crops spread over the frames
+        where that person is on screen."""
+        want = []
+        for tr in tracks:
+            vis = np.where(tr.visible)[0]
+            want.append(vis[np.unique(np.linspace(0, len(vis) - 1, 16).round().astype(int))])
+        last = max(int(w[-1]) for w in want)
+        crops = [dict() for _ in tracks]
+        sets = [set(w.tolist()) for w in want]
+        for i, frame in enumerate(F.iter_frames(path)):
+            for k, tr in enumerate(tracks):
+                if i in sets[k]:
+                    crops[k][i], _ = F.square_crop(frame, tr.boxes[i], 1.3, self.face_size)
+            if i >= last:
+                break
+        return [self._face_batch(crops[k], want[k], fps) for k in range(len(tracks))]
+
     def _voice(self, wav):
         if self.voice is None:
             return None
         return score_clip(self.voice, wav[: 60 * SR], self.device)
 
-    def _lip_score(self, path, boxes, lms, wav, fps):
-        mouths = []
+    def _mouths(self, path, tracks, n_frames, fps) -> list[np.ndarray]:
+        """Grey 64x64 mouth crop of every person on every frame, resampled to 25 fps."""
+        out = [[] for _ in tracks]
         for i, frame in enumerate(F.iter_frames(path)):
-            if i >= len(boxes):
+            if i >= n_frames:
                 break
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            mouths.append(cv2.warpAffine(gray, mouth_transform(boxes[i], lms[i], 64), (64, 64),
-                                         flags=cv2.INTER_AREA, borderMode=cv2.BORDER_REPLICATE))
-        mouths = np.stack(mouths)
-        if abs(fps - 25) > 0.5:                     # the lip-sync model works at 25 fps
-            src = np.arange(len(mouths)) / fps
-            n25 = max(1, int(len(mouths) / fps * 25))
-            mouths = mouths[np.clip(np.searchsorted(src, np.arange(n25) / 25), 0, len(mouths) - 1)]
-        return score_video(self.lip, mouths, wav, self.device)
+            for k, tr in enumerate(tracks):
+                out[k].append(cv2.warpAffine(gray, mouth_transform(tr.boxes[i], tr.lms[i], 64), (64, 64),
+                                             flags=cv2.INTER_AREA, borderMode=cv2.BORDER_REPLICATE))
+        res = []
+        for m in out:
+            m = np.stack(m)
+            if abs(fps - 25) > 0.5:                     # the lip-sync model works at 25 fps
+                src = np.arange(len(m)) / fps
+                n25 = max(1, int(len(m) / fps * 25))
+                m = m[np.clip(np.searchsorted(src, np.arange(n25) / 25), 0, len(m) - 1)]
+            res.append(m)
+        return res
+
+    def _lips(self, path, tracks, n_frames, fps, wav, n25) -> dict:
+        """Lip-sync for every lip-readable person, then decide who is speaking when."""
+        mouths = self._mouths(path, tracks, n_frames, fps)
+        T = n25
+        prob = np.full((len(tracks), T), np.nan, np.float32)
+        moving = np.zeros((len(tracks), T), np.float32)    # speaking activity per face
+        windows = []                                    # (person, start25, end25, window prob)
+        min_run = int(self.MIN_LIP_RUN_S * 25)
+        for k, (tr, m) in enumerate(zip(tracks, mouths)):
+            m = m[:T]
+            j = np.minimum((np.arange(len(m)) / 25 * fps).astype(int), n_frames - 1)
+            vis25 = tr.visible[j]
+            moving[k, :len(m)] = SP.smooth_1s(SP.mouth_motion(m))
+            for a, b in runs(vis25, min_run):
+                r = score_video(self.lip, m[a:b], wav[a * 640:], self.device)
+                prob[k, a:b] = r["frame_prob"][: b - a]
+                windows += [(k, a + st, min(b, a + st + 50), c) for st, c in r["windows"]]
+        speech = SP.speech_mask(wav, T)
+        asg = SP.assign(prob, moving, speech, reads_lips=False)
+        used = []
+        for k, a, b, c in windows:
+            own = SP.window_owner(asg["who"], asg["state"], a, b)
+            if own == -2:                               # no speech in this window: the best-matching face
+                w = asg["who"][a:b]
+                w = w[w >= 0]
+                own = int(np.bincount(w).argmax()) if len(w) else -1
+            if own == k:
+                used.append(c)
+        return {"prob": prob, "moving": moving, "speech": speech, **asg, "used": used, "windows": windows}
 
     # ------------------------------------------------------------------ main entry
     def analyze(self, path: str | Path, progress=None, max_seconds: float | None = None,
@@ -187,11 +243,13 @@ class Analyzer:
         n_frames = n + 1
         if n_frames <= 0:
             raise ValueError("could not read any frames from this file")
-        tracked = F.track_main_face(dets, n_frames, fps)
+        tracks = track_all_faces(dets, n_frames, fps)
         duration = n_frames / fps
-        grid_t = (np.arange(int(round(duration * 25))) + 0.5) / 25
+        n25 = int(round(duration * 25))
+        grid_t = (np.arange(n25) + 0.5) / 25
+        labels = [f"Person {k + 1}" for k in range(len(tracks))]
 
-        say(0.25, "Extracting the sound track")
+        say(0.2, "Extracting the sound track")
         try:
             wav = decode_with_ffmpeg(path, SR)
             if max_seconds:
@@ -202,49 +260,76 @@ class Analyzer:
             wav = None
         if wav is None:
             notes.append("No usable sound track: voice and lip-sync checks skipped.")
-
-        # ---- reliability checks: a detector only votes where it is in its competence ----
         speech = speech_activity(wav) if wav is not None else {"speech_fraction": 0.0, "speech_seconds": 0.0}
-        face_px, found = 0.0, 0.0
-        if tracked is not None:
-            boxes, lms, detected = tracked
-            sides = np.maximum(boxes[:, 2] - boxes[:, 0], boxes[:, 3] - boxes[:, 1])
-            face_px = float(np.median(sides[detected])) if detected.any() else 0.0
-            found = float(detected[::detect_every].mean())
 
-        face = None
-        if tracked is None:
+        # ---- faces: every person big enough gets the face check ----
+        face_ok = [k for k, tr in enumerate(tracks) if tr.size_px >= self.MIN_FACE_PX]
+        if not tracks:
             notes.append("No face found: face and lip-sync checks skipped.")
-        elif face_px < self.MIN_FACE_PX:
-            notes.append(f"Face too small ({face_px:.0f} px, needs {self.MIN_FACE_PX}+): face check skipped.")
-        else:
-            say(0.35, "Checking the face (16 frames + heatmaps)")
-            face = self._face(path, n_frames, fps, boxes, lms)
+        for k, tr in enumerate(tracks):
+            if tr.size_px < self.MIN_FACE_PX:
+                notes.append(f"{labels[k]}: face too small ({tr.size_px:.0f} px, needs {self.MIN_FACE_PX}+), not checked.")
+        per_face = {}
+        if face_ok:
+            say(0.3, f"Checking {len(face_ok)} face(s) (16 frames each + heatmaps)")
+            for k, r in zip(face_ok, self._faces(path, fps, [tracks[k] for k in face_ok])):
+                per_face[k] = r
+        face = max(per_face.values(), key=lambda r: r["video_prob"]) if per_face else None
+        face_who = max(per_face, key=lambda k: per_face[k]["video_prob"]) if per_face else None
 
         voice = None
         if wav is not None:
             if speech["speech_seconds"] < self.MIN_SPEECH_S:
                 notes.append(f"Almost no speech in the sound ({speech['speech_seconds']:.1f} s): voice check skipped.")
             else:
-                say(0.55, "Checking the voice")
+                say(0.5, "Checking the voice")
                 voice = self._voice(wav)
                 if voice is None:
                     notes.append("Voice model not installed: voice check skipped.")
 
-        lip = None
-        if wav is not None and tracked is not None:
+        # ---- lip-sync with active-speaker logic ----
+        lip, lipres = None, None
+        lip_ok = [k for k, tr in enumerate(tracks) if tr.size_px >= self.MIN_LIP_FACE_PX]
+        if wav is not None and tracks:
             why = []
-            if face_px < self.MIN_LIP_FACE_PX:
-                why.append(f"face too small for lip reading ({face_px:.0f} px, needs {self.MIN_LIP_FACE_PX}+)")
+            if not lip_ok:
+                big = max(tr.size_px for tr in tracks)
+                why.append(f"faces too small for lip reading ({big:.0f} px, needs {self.MIN_LIP_FACE_PX}+)")
             if speech["speech_fraction"] < self.MIN_LIP_SPEECH or speech["speech_seconds"] < self.MIN_SPEECH_S:
                 why.append(f"too little speech ({speech['speech_fraction']:.0%} of the clip)")
-            if found < self.MIN_FACE_FOUND:
-                why.append(f"face visible in only {found:.0%} of frames")
             if why:
                 notes.append("Lip-sync check skipped: " + "; ".join(why) + ".")
             else:
-                say(0.75, "Checking lip-sync")
-                lip = self._lip_score(path, boxes, lms, wav, fps)
+                for k, tr in enumerate(tracks):
+                    if k not in lip_ok and tr.size_px >= self.MIN_FACE_PX:
+                        notes.append(f"{labels[k]}: face too small for lip reading ({tr.size_px:.0f} px), "
+                                     "lips not compared.")
+                say(0.7, "Checking lip-sync and who is speaking")
+                lipres = self._lips(path, [tracks[k] for k in lip_ok], n_frames, fps, wav, n25)
+                # map lip-track indices back to person indices
+                who = lipres["who"].copy()
+                for j, k in enumerate(lip_ok):
+                    who[lipres["who"] == j] = k
+                lipres["who_person"] = who
+                if lipres["used"]:
+                    c = np.array(lipres["used"])
+                    lip = {"clip_max": float(c.max()), "clip_mean": float(c.mean()), "frame_prob": lipres["lip"]}
+                else:
+                    st = lipres["state"]
+                    if (st == SP.OFFSCREEN).sum() > (st == SP.OVERLAP).sum():
+                        notes.append("Lip-sync not used: the speech comes from someone off-screen "
+                                     "(no visible mouth was moving), so there were no lips to compare.")
+                    else:
+                        notes.append("Lip-sync not used: no face was on screen long enough while speaking, "
+                                     "or people talked at the same time.")
+                n_off = int((lipres["state"] == SP.OFFSCREEN).sum())
+                if lip is not None and n_off >= 12:
+                    notes.append(f"Speech from off-screen for {n_off / 25:.1f} s: ignored by lip-sync "
+                                 "(a voice without a visible speaker is not a lip-sync fake).")
+                n_ov = int((lipres["state"] == SP.OVERLAP).sum())
+                if n_ov >= 12:
+                    notes.append(f"People talked at the same time for {n_ov / 25:.1f} s: lip-sync marked "
+                                 "those seconds as uncertain instead of fake.")
 
         say(0.92, "Combining the evidence")
         scores = {"voice_max": voice["score_max"] if voice else 0.5, "voice_mean": voice["score_mean"] if voice else 0.5,
@@ -252,16 +337,27 @@ class Analyzer:
                   "lip_max": lip["clip_max"] if lip else 0.5, "lip_mean": lip["clip_mean"] if lip else 0.5}
         ran = [b for b, r in (("voice", voice), ("face", face), ("lip", lip)) if r is not None]
         prob, threshold = self.fusion.decide(scores, ran) if ran else (0.5, self.fusion.threshold)
-        nan = np.full(len(grid_t), np.nan)
+        nan = np.full(n25, np.nan)
         tl_voice = FU.voice_on_grid(voice["frame_prob"], grid_t) if voice else nan
-        tl_face = FU.face_on_grid(face["t"], face["frame_prob"], grid_t) if face else nan
-        tl_lip = np.interp(grid_t, (np.arange(len(lip["frame_prob"])) + 0.5) / 25, lip["frame_prob"]) if lip else nan
+        tl_face = nan.copy()
+        for k, r in per_face.items():
+            on = tracks[k].visible[np.minimum((grid_t * fps).astype(int), n_frames - 1)]
+            g = np.where(on, FU.face_on_grid(r["t"], r["frame_prob"], grid_t), np.nan)
+            tl_face = np.fmax(tl_face, g)
+        tl_lip = lip["frame_prob"][:n25].astype(np.float64) if lip else nan
         tl_fused = self.fusion.frame_prob(tl_voice, tl_face, tl_lip)
         segments = [s for s in FU.segments_from_scores(tl_fused, thresholds=(0.5, 0.7, 0.9)) if s[2] >= 0.5]
         verdict = "FAKE" if prob >= threshold else "REAL"
         if face is None and voice is None and lip is None:
             verdict = "INCONCLUSIVE"
             notes.append("No detector could be used reliably on this video, so no verdict is given.")
+
+        persons = self._person_rows(tracks, labels, per_face, lipres, lip_ok, fps, n_frames)
+        spk = SP.to_segments(lipres["state"], lipres["who_person"], labels) if lipres is not None else []
+        frames = face["frames"] if face else []
+        if face is not None and len(per_face) > 1:
+            notes.append(f"{len(tracks)} people found. Face heatmaps show {labels[face_who]} "
+                         "(the most suspicious face).")
         say(1.0, "Done")
         return Result(
             verdict=verdict, fake_probability=prob, threshold=threshold,
@@ -270,8 +366,28 @@ class Analyzer:
                            "Lip-sync": scores["lip_max"] if lip else None},
             segments=segments, timeline_t=grid_t,
             timeline={"Voice": tl_voice, "Face": tl_face, "Lip-sync": tl_lip, "Fusion": tl_fused},
-            face_frames=face["frames"] if face else [], notes=notes,
+            face_frames=frames, notes=notes, persons=persons, speakers=spk,
             info={"duration_s": duration, "fps": fps, "frames": n_frames, "seconds_taken": time.time() - t0,
-                  "face_found_rate": found, "face_px": face_px, "speech_fraction": speech["speech_fraction"],
+                  "people": len(tracks), "face_px": max((tr.size_px for tr in tracks), default=0.0),
+                  "speech_fraction": speech["speech_fraction"],
                   "speech_seconds": speech["speech_seconds"], "detectors_used": ran},
         )
+
+    def _person_rows(self, tracks, labels, per_face, lipres, lip_ok, fps, n_frames) -> list[dict]:
+        rows = []
+        for k, tr in enumerate(tracks):
+            vis = np.where(tr.visible)[0]
+            mid = vis[len(vis) // 2]
+            r = per_face.get(k)
+            row = {"label": labels[k], "size_px": tr.size_px, "on_screen_s": len(vis) / fps,
+                   "first_s": vis[0] / fps, "last_s": (vis[-1] + 1) / fps, "frame": int(mid), "box": tr.boxes[mid],
+                   "face_prob": r["video_prob"] if r else None,
+                   "face_note": None if r else f"too small ({tr.size_px:.0f} px)",
+                   "lip_checked": lipres is not None and k in lip_ok,
+                   "speaking_s": 0.0, "mismatch_s": 0.0}
+            if lipres is not None:
+                st, who = lipres["state"], lipres["who_person"]
+                row["speaking_s"] = float(((st == SP.SPEAKING) & (who == k)).sum() / 25)
+                row["mismatch_s"] = float(((st == SP.MISMATCH) & (who == k)).sum() / 25)
+            rows.append(row)
+        return rows
