@@ -166,7 +166,13 @@ class Analyzer:
                     crops[k][i], _ = F.square_crop(frame, tr.boxes[i], 1.3, self.face_size)
             if i >= last:
                 break
-        return [self._face_batch(crops[k], want[k], fps) for k in range(len(tracks))]
+        res = []
+        for k in range(len(tracks)):
+            r = self._face_batch(crops[k], want[k], fps)
+            mid = sorted(crops[k])[len(crops[k]) // 2]
+            r["thumb"] = cv2.resize(crops[k][mid], (96, 96), interpolation=cv2.INTER_AREA)[:, :, ::-1]
+            res.append(r)
+        return res
 
     def _voice(self, wav):
         if self.voice is None:
@@ -381,7 +387,7 @@ class Analyzer:
             r = per_face.get(k)
             row = {"label": labels[k], "size_px": tr.size_px, "on_screen_s": len(vis) / fps,
                    "first_s": vis[0] / fps, "last_s": (vis[-1] + 1) / fps, "frame": int(mid), "box": tr.boxes[mid],
-                   "face_prob": r["video_prob"] if r else None,
+                   "face_prob": r["video_prob"] if r else None, "thumb": r["thumb"] if r else None,
                    "face_note": None if r else f"too small ({tr.size_px:.0f} px)",
                    "lip_checked": lipres is not None and k in lip_ok,
                    "speaking_s": 0.0, "mismatch_s": 0.0}

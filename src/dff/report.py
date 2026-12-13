@@ -11,6 +11,41 @@ STATUS = {"FAKE": "#d03b3b", "REAL": "#0ca30c", "INCONCLUSIVE": "#fab219"}
 INK, INK2, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
 BRANCH_INFO = {"Voice": "AI-cloned / synthetic speech", "Face": "manipulated face pixels (swap, re-animation)",
                "Lip-sync": "lips not matching the speech"}
+PERSON = ["#6b4bd6", "#c2387d", "#2c9aa6", "#8a6d1f", "#4f7d2a", "#b5532d"]   # Person 1, 2, ... (fixed order)
+OFFSCREEN, OVERLAP = "#9a9893", "#d9a441"
+
+
+def person_color(label: str) -> str:
+    try:
+        return PERSON[(int(label.split()[1]) - 1) % len(PERSON)]
+    except (IndexError, ValueError):
+        return OFFSCREEN
+
+
+def draw_speakers(ax, r):
+    """One lane under the timeline: who is speaking when (from the active-speaker check)."""
+    ax.set_facecolor(SURFACE)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+    ax.set_yticks([]); ax.tick_params(colors=INK2, labelsize=8)
+    t_end = max(r.timeline_t[-1] if len(r.timeline_t) else 1, 1e-3)
+    ax.set_xlim(0, t_end); ax.set_ylim(0, 1)
+    seen = {}
+    for s, e, text in r.speakers:
+        if text.startswith("Person"):
+            who = text.split(":")[0].replace(" speaking", "")
+            c, hatch = person_color(who), "////" if "not match" in text else None
+            lab = who if "not match" not in text else f"{who} (lips do not match)"
+        elif text == "off-screen voice":
+            c, hatch, lab = OFFSCREEN, None, "off-screen voice"
+        else:
+            c, hatch, lab = OVERLAP, None, "talking at once"
+        h = ax.axvspan(s, e, 0.15, 0.85, color=c, alpha=0.9, linewidth=0, hatch=hatch)
+        seen.setdefault(lab, h)
+    ax.text(-0.01, 0.5, "who speaks", transform=ax.transAxes, ha="right", va="center", fontsize=8, color=INK2)
+    if seen:
+        ax.legend(seen.values(), seen.keys(), frameon=False, ncol=min(5, len(seen)), fontsize=7.5,
+                  loc="upper left", bbox_to_anchor=(0, -0.35), labelcolor=INK)
 
 
 def _style(ax):
@@ -45,9 +80,18 @@ def timeline_figure(r, figsize=(9, 3.2)):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    fig, ax = plt.subplots(figsize=figsize, facecolor=SURFACE)
-    draw_timeline(ax, r)
-    fig.tight_layout()
+    if not getattr(r, "speakers", None):
+        fig, ax = plt.subplots(figsize=figsize, facecolor=SURFACE)
+        draw_timeline(ax, r)
+        fig.tight_layout()
+        return fig
+    fig, (ax, lane) = plt.subplots(2, 1, figsize=(figsize[0], figsize[1] + 1.0), facecolor=SURFACE, sharex=True,
+                                   gridspec_kw={"height_ratios": [5, 1], "hspace": 0.75})
+    draw_timeline(ax, r, legend_below=-0.28)
+    ax.set_xlabel("")
+    draw_speakers(lane, r)
+    lane.set_xlabel("time (seconds)", color=INK2)
+    fig.subplots_adjust(left=0.1, right=0.98, top=0.93, bottom=0.2)
     return fig
 
 
@@ -94,12 +138,43 @@ def build_pdf(r, video_name: str, path: str | Path) -> Path:
             line("   none found", 10, INK2)
         for n in r.notes:
             line(f"Note: {n}", 9, INK2)
-        ax = fig.add_axes([0.09, 0.13, 0.84, 0.25])
-        draw_timeline(ax, r, legend_below=-0.25)
+        ax = fig.add_axes([0.09, 0.16, 0.84, 0.22])
+        draw_timeline(ax, r, legend_below=-0.3)
+        if getattr(r, "speakers", None):
+            ax.set_xlabel("")
+            draw_speakers(fig.add_axes([0.09, 0.075, 0.84, 0.03]), r)
         ax.set_title("Timeline (red bands = detected fake segments)", loc="left", fontsize=10, color=INK, pad=14)
-        fig.text(0.07, 0.03, "Automated analysis with machine-learning models. Scores are probabilities, not proof; "
+        fig.text(0.07, 0.015, "Automated analysis with machine-learning models. Scores are probabilities, not proof; "
                  "review flagged segments manually.", fontsize=8, color=INK2)
         pdf.savefig(fig); plt.close(fig)
+
+        people = getattr(r, "persons", [])
+        if people:
+            fig = plt.figure(figsize=(8.27, 11.69), facecolor="white")
+            fig.text(0.07, 0.95, "People in the video", fontsize=15, weight="bold", va="top")
+            fig.text(0.07, 0.92, "Every face is checked on its own. People are numbered from left to right.",
+                     fontsize=9, color=INK2, va="top")
+            rows = people[:8]
+            for j, q in enumerate(rows):
+                y0 = 0.86 - j * 0.1
+                if q.get("thumb") is not None:
+                    a = fig.add_axes([0.07, y0 - 0.075, 0.075, 0.075 * 8.27 / 11.69 * 1.41])
+                    a.imshow(q["thumb"]); a.axis("off")
+                face = "not checked (" + q["face_note"] + ")" if q["face_prob"] is None else f"{q['face_prob']:.1%}"
+                fig.text(0.17, y0 - 0.005, q["label"], fontsize=12, weight="bold", color=person_color(q["label"]), va="top")
+                fig.text(0.17, y0 - 0.03, f"Face manipulation: {face}    ·    face size {q['size_px']:.0f} px", fontsize=9.5, va="top")
+                spk = (f"Speaking {q['speaking_s']:.1f} s" + (f", lips not matching {q['mismatch_s']:.1f} s" if q["mismatch_s"] else "")
+                       if q["lip_checked"] else "Lips not compared (face too small or lip-sync skipped)")
+                fig.text(0.17, y0 - 0.052, f"On screen {q['on_screen_s']:.1f} s ({q['first_s']:.1f}-{q['last_s']:.1f} s)    ·    {spk}",
+                         fontsize=9.5, color=INK2, va="top")
+            if len(people) > len(rows):
+                fig.text(0.07, 0.86 - len(rows) * 0.1, f"... and {len(people) - len(rows)} more", fontsize=9, color=INK2)
+            if r.speakers:
+                y = min(0.86 - len(rows) * 0.1 - 0.03, 0.5)
+                fig.text(0.07, y, "Who is speaking when", fontsize=12, weight="bold", va="top"); y -= 0.03
+                for s_, e_, text in r.speakers[:20]:
+                    fig.text(0.09, y, f"{s_:5.1f} - {e_:5.1f} s    {text}", fontsize=9.5, va="top", family="monospace"); y -= 0.02
+            pdf.savefig(fig); plt.close(fig)
 
         if r.face_frames:
             n = len(r.face_frames)
