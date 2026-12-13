@@ -50,3 +50,25 @@ scripts/        command-line entry points
 src/dff/data/   dataset parsing -> data/manifests/*.csv (one shared format)
 data/           raw datasets, manifests, extracted faces/audio (git-ignored)
 ```
+
+## Multi-person mode (version 2)
+
+Every face in the video is tracked (Person 1, 2, ... numbered left to right) and checked on its
+own; the app shows a card per person and a "who is speaking" lane under the timeline.
+
+* **Face check** runs for every face of 40 px or more.
+* **Who is speaking** is decided frame by frame. Speech without a visible speaker is treated as
+  an off-screen voice (e.g. the person filming) and is not counted as a lip-sync fake; two
+  people talking at once is marked uncertain, not fake.
+* **Lip-reading sync model** (`scripts/train_syncnet.py`, notebook `notebooks/dff-13-syncnet.ipynb`):
+  a check showed the first lip-sync model gives the same output for real mouths, black images
+  or noise, i.e. it learned edits in the *sound* and never read the lips. The new model is
+  trained on real videos only to find which time offset of the sound belongs to the lips, so
+  it has to read them (its training log also reports the accuracy with the lips blacked out,
+  which must stay at chance). Put `syncnet.pt` together with the refitted `fusion_model.json`
+  and `test_scores.csv` from that notebook into `models/` to use it; without it the app falls
+  back to the first model plus a mouth-movement check.
+* Test set for this mode: `python scripts/multiperson_tests.py --make --run`.
+
+Known limits: a person who leaves the picture (or the camera pans away) and comes back may
+get a new number; very small faces (< 80 px) are not lip-read.

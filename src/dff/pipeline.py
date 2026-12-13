@@ -31,6 +31,7 @@ from dff.lipsync import speakers as SP
 from dff.lipsync.infer import score_video
 from dff.lipsync.model import LipSyncNet
 from dff.lipsync.mouths import mouth_transform
+from dff.lipsync.syncnet import clip_scores, conf_to_prob, load_syncnet, score_sync
 from dff.video import faces as F
 from dff.video.people import runs, track_all_faces
 from dff.video.face_data import to_tensor
@@ -125,10 +126,16 @@ class Analyzer:
             self.voice.load_state_dict(sd, strict=False)
             self.voice.to(dev).eval()
 
-        lck = torch.load(d / "lipsync.pt", map_location="cpu", weights_only=False)
-        self.lip = LipSyncNet()
-        self.lip.load_state_dict({k: v.float() for k, v in lck["model"].items()})
-        self.lip.to(dev).eval()
+        # lip-sync: the lip-reading sync model when installed (syncnet.pt), else the first model
+        self.sync, self.sync_calib, self.lip = None, None, None
+        if (d / "syncnet.pt").exists():
+            self.sync, sck = load_syncnet(d / "syncnet.pt", dev)
+            self.sync_calib = sck["calib"]
+        else:
+            lck = torch.load(d / "lipsync.pt", map_location="cpu", weights_only=False)
+            self.lip = LipSyncNet()
+            self.lip.load_state_dict({k: v.float() for k, v in lck["model"].items()})
+            self.lip.to(dev).eval()
         self.fusion = FU.FusionModel(d / "fusion_model.json")
 
     # ------------------------------------------------------------------ branches
@@ -201,6 +208,8 @@ class Analyzer:
 
     def _lips(self, path, tracks, n_frames, fps, wav, n25) -> dict:
         """Lip-sync for every lip-readable person, then decide who is speaking when."""
+        if self.sync is not None:
+            return self._lips_sync(path, tracks, n_frames, fps, wav, n25)
         mouths = self._mouths(path, tracks, n_frames, fps)
         T = n25
         prob = np.full((len(tracks), T), np.nan, np.float32)
@@ -228,6 +237,29 @@ class Analyzer:
             if own == k:
                 used.append(c)
         return {"prob": prob, "moving": moving, "speech": speech, **asg, "used": used, "windows": windows}
+
+    def _lips_sync(self, path, tracks, n_frames, fps, wav, n25) -> dict:
+        """Lip-reading sync model: every face is compared with the sound; the face whose lips
+        fit is the speaker (see speakers.assign_sync)."""
+        mouths = self._mouths(path, tracks, n_frames, fps)
+        T = n25
+        prob = np.full((len(tracks), T), np.nan, np.float32)
+        motion = np.zeros((len(tracks), T), np.float32)
+        min_run = int(self.MIN_LIP_RUN_S * 25)
+        for k, (tr, m) in enumerate(zip(tracks, mouths)):
+            m = m[:T]
+            j = np.minimum((np.arange(len(m)) / 25 * fps).astype(int), n_frames - 1)
+            for a, b in runs(tr.visible[j], min_run):
+                r = score_sync(self.sync, m[a:b], wav, self.device, start_frame=a)
+                prob[k, a:b] = conf_to_prob(r["conf"], self.sync_calib)
+                motion[k, a:b] = r["motion"]
+        speech = SP.speech_mask(wav, T)
+        ref = self.sync_calib.get("motion_speaking_median") or 0.0
+        asg = SP.assign_sync(prob, motion, speech, motion_t=0.5 * ref)
+        owned = speech & np.isin(asg["state"], (SP.SPEAKING, SP.MISMATCH))
+        cs = clip_scores(np.where(owned, asg["lip"], np.nan), owned)
+        used = [cs["clip_max"], cs["clip_mean"]] if cs["n_windows"] else []
+        return {"prob": prob, "moving": motion, "speech": speech, **asg, "used": used, "clip": cs}
 
     # ------------------------------------------------------------------ main entry
     def analyze(self, path: str | Path, progress=None, max_seconds: float | None = None,
@@ -317,7 +349,10 @@ class Analyzer:
                 for j, k in enumerate(lip_ok):
                     who[lipres["who"] == j] = k
                 lipres["who_person"] = who
-                if lipres["used"]:
+                if lipres["used"] and "clip" in lipres:
+                    lip = {"clip_max": lipres["clip"]["clip_max"], "clip_mean": lipres["clip"]["clip_mean"],
+                           "frame_prob": lipres["lip"]}
+                elif lipres["used"]:
                     c = np.array(lipres["used"])
                     lip = {"clip_max": float(c.max()), "clip_mean": float(c.mean()), "frame_prob": lipres["lip"]}
                 else:

@@ -137,6 +137,50 @@ def assign(lip_prob: np.ndarray, activity: np.ndarray, speech: np.ndarray, reads
     return {"lip": lip, "state": state, "who": who}
 
 
+def assign_sync(lip_prob: np.ndarray, motion: np.ndarray, speech: np.ndarray, motion_t: float,
+                match_t: float = MATCH_T, min_mismatch_s: float = 1.0) -> dict:
+    """Who is speaking, with the lip-reading sync model (syncnet.pt).
+
+    lip_prob (P, T): probability that face p's lips do NOT fit the sound (NaN = not on screen).
+    motion (P, T): how much each mouth moves (1 s average); motion_t: 'clearly moving' level.
+    A face whose lips fit the sound is the speaker. If none fits: a clearly moving mouth means
+    the lips do not match the words (a dub or a lip-sync fake); otherwise the voice is off-screen.
+    Short 'mismatch' moments (< min_mismatch_s) are treated as off-screen: one bad second is noise.
+    """
+    P, T = lip_prob.shape
+    lip = np.full(T, np.nan, np.float32)
+    state = np.full(T, NO_SPEECH, np.int8)
+    who = np.full(T, -1, np.int16)
+    for t in range(T):
+        if not speech[t]:
+            continue
+        p = lip_prob[:, t]
+        vis = np.isfinite(p)
+        if not vis.any():
+            state[t] = OFFSCREEN
+            continue
+        pv = np.where(vis, p, np.inf)
+        order = np.argsort(pv)
+        k = int(order[0])
+        if pv[k] < match_t:
+            if P > 1 and pv[order[1]] < match_t:
+                state[t], lip[t] = OVERLAP, pv[k]
+            else:
+                state[t], who[t], lip[t] = SPEAKING, k, pv[k]
+            continue
+        mv = vis & (motion[:, t] >= motion_t)
+        if mv.any():
+            j = int(np.argmax(np.where(mv, motion[:, t], -np.inf)))
+            state[t], who[t], lip[t] = MISMATCH, j, p[j]
+        else:
+            state[t] = OFFSCREEN
+    e = np.diff(np.concatenate([[0], (state == MISMATCH).astype(np.int8), [0]]))
+    for a, b in zip(np.where(e == 1)[0], np.where(e == -1)[0]):
+        if b - a < min_mismatch_s * FPS:
+            state[a:b], who[a:b], lip[a:b] = OFFSCREEN, -1, np.nan
+    return {"lip": lip, "state": state, "who": who}
+
+
 def window_owner(who: np.ndarray, state: np.ndarray, a: int, b: int, offscreen_share: float = 0.8) -> int:
     """Which face is responsible for the speech in frames [a, b)?
 

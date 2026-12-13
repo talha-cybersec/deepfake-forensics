@@ -35,6 +35,12 @@ TYPES = {"face_only": "video_fake==1 and audio_fake==0", "voice_only": "video_fa
          "both": "video_fake==1 and audio_fake==1"}
 
 
+class LipFrames(dict):
+    """sample_id -> per-frame lip-sync probability. exact: arrays have the true video length
+    (NaN inside = no speech there); otherwise they are padded with NaN at the end."""
+    exact = False
+
+
 def load(a):
     lav = pd.read_csv(a.lavdf_csv)
     lav = lav[lav["split"] == "test"].set_index("sample_id")
@@ -51,7 +57,13 @@ def load(a):
     # a row of each fresh copy would hold one full copy per video in memory)
     f_t, f_p, l_p = f["frame_t"], f["frame_prob"], l["frame_prob"]
     face_frames = {sid: (f_t[i], f_p[i]) for i, sid in enumerate(f["ids"])}
-    lip_frames = {sid: l_p[i] for i, sid in enumerate(l["ids"])}
+    lip_frames = LipFrames()
+    if "n_frames" in l.files:        # sync model: exact length stored, NaN = no speech on that frame
+        lip_frames.exact = True
+        l_n = l["n_frames"]
+        lip_frames.update({sid: l_p[i][: int(l_n[i])] for i, sid in enumerate(l["ids"])})
+    else:
+        lip_frames.update({sid: l_p[i] for i, sid in enumerate(l["ids"])})
     return df, vframes, face_frames, lip_frames
 
 
@@ -99,7 +111,7 @@ def frame_level(df, vframes, face_frames, lip_frames, folds: int, seed: int):
     vids, X, Y, owner = [], [], [], []
     for k, (sid, r) in enumerate(df.iterrows()):
         lp = lip_frames[sid].astype(np.float64)
-        n = int(np.isfinite(lp).sum()) or int(round(r["duration"] * FU.FPS))
+        n = (len(lp) if lip_frames.exact else int(np.isfinite(lp).sum())) or int(round(r["duration"] * FU.FPS))
         t = (np.arange(n) + 0.5) / FU.FPS
         voice = FU.voice_on_grid(vframes[sid], t) if sid in vframes.files else np.full(n, np.nan)
         face = FU.face_on_grid(*face_frames[sid], t)
