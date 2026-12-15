@@ -72,3 +72,19 @@ own; the app shows a card per person and a "who is speaking" lane under the time
 
 Known limits: a person who leaves the picture (or the camera pans away) and comes back may
 get a new number; very small faces (< 80 px) are not lip-read.
+
+## Folder layout
+
+| Folder | What is inside |
+|---|---|
+| `app/` | the web app (`RUN_APP.bat` starts it) |
+| `src/dff/` | the detector code (face, voice, lip-sync, fusion, multi-person, report) |
+| `scripts/` | training, evaluation and test scripts |
+| `models/` | trained models used by the app |
+| `notebooks/` | the Kaggle notebooks used for training |
+| `demo/` | 8 single-person test videos + `demo_guide.csv`; `demo/two_person_tests/` multi-person tests |
+| `docs/` | proposal and demo guide |
+| `data/` | dataset location for training (empty on a normal laptop) |
+
+To move the project to another laptop: copy this folder **without** `.venv` (it only works on
+the laptop it was made on), install Python 3.11, run `SETUP.bat` once, then `RUN_APP.bat`.

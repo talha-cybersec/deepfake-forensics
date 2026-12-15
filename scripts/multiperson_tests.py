@@ -11,8 +11,8 @@ create each situation:
   E_wrong_audio        Person 1 talks, but the sound is another person's speech -> FAKE (lips do not match)
   G_talk_and_listener  Person 1 talks, Person 2 listens                         -> REAL
 
-    python scripts/multiperson_tests.py --demo demo --out mp_tests --make
-    python scripts/multiperson_tests.py --out mp_tests --models models --run
+    python scripts/multiperson_tests.py --make         (writes demo/two_person_tests)
+    python scripts/multiperson_tests.py --run
 """
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ def check(out: Path, models: Path):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--demo", default=str(ROOT / "demo"))
-    ap.add_argument("--out", default=str(ROOT / "mp_tests"))
+    ap.add_argument("--out", default=str(ROOT / "demo" / "two_person_tests"))
     ap.add_argument("--models", default=str(ROOT / "models"))
     ap.add_argument("--make", action="store_true")
     ap.add_argument("--run", action="store_true")
