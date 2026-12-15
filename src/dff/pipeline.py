@@ -31,7 +31,7 @@ from dff.lipsync import speakers as SP
 from dff.lipsync.infer import score_video
 from dff.lipsync.model import LipSyncNet
 from dff.lipsync.mouths import mouth_transform
-from dff.lipsync.syncnet import clip_scores, conf_to_prob, load_syncnet, score_sync
+from dff.lipsync.syncnet import MAX_SHIFT, clip_scores, conf_to_prob, load_syncnet, score_sync, sync_features
 from dff.video import faces as F
 from dff.video.people import runs, track_all_faces
 from dff.video.face_data import to_tensor
@@ -88,6 +88,9 @@ class Analyzer:
     MIN_FACE_PX = 40          # below this the face model sees mostly blur
     MIN_LIP_FACE_PX = 80      # mouth crop needs ~45+ real pixels to read lip motion
     MIN_LIP_RUN_S = 2.0       # lip-sync needs the face on screen for 2 s at a stretch (one model window)
+    DUB_MIN_FACE_PX = 100     # dub check (voice swapped): only clear faces
+    DUB_MIN_SPEECH_S = 1.5    # ... that speak for at least 1.5 s in total
+    DUB_CONF = 0.10           # whole-speech sync confidence below this = the voice is not this person's
     MIN_SPEECH_S = 0.5        # voice / lip-sync need some actual speech
     MIN_LIP_SPEECH = 0.15     # ... and lip-sync needs speech in a fair part of the clip
     def __init__(self, model_dir: str | Path, device: str | None = None, load_voice: bool = True):
@@ -259,7 +262,44 @@ class Analyzer:
         owned = speech & np.isin(asg["state"], (SP.SPEAKING, SP.MISMATCH))
         cs = clip_scores(np.where(owned, asg["lip"], np.nan), owned)
         used = [cs["clip_max"], cs["clip_mean"]] if cs["n_windows"] else []
-        return {"prob": prob, "moving": motion, "speech": speech, **asg, "used": used, "clip": cs}
+        dubs = self._dub_check(tracks, mouths, wav, fps, n_frames, T, asg, speech, motion, 0.5 * ref)
+        return {"prob": prob, "moving": motion, "speech": speech, **asg, "used": used, "clip": cs, "dub": dubs}
+
+    def _dub_check(self, tracks, mouths, wav, fps, n_frames, T, asg, speech, motion, motion_t) -> dict:
+        """Is the voice really this person's? A one-second look is unreliable on video-sized faces,
+        so for each clear face we pool ALL the moments the speech was given to that person and
+        compare the lips with the sound shifted by -0.6 s ... +0.6 s over that whole time (as
+        SyncNet measures a whole clip). A real speaker's lips line up with the sound near zero
+        shift; with a dubbed or swapped voice no shift lines up. A dubbed voice often reaches the
+        speaker step as short 'off-screen' bursts, so speech while this face is the clearly moving
+        mouth counts too. Returns {face index: (confidence, frames used)}; a confidence under
+        DUB_CONF means the voice is not theirs."""
+        S, out = MAX_SHIFT, {}
+        st = asg["state"]
+        mot = np.where(np.isfinite(motion), motion, -np.inf)
+        top = np.argmax(mot, axis=0)
+        for k, (tr, m) in enumerate(zip(tracks, mouths)):
+            if tr.size_px < self.DUB_MIN_FACE_PX:
+                continue
+            mine = speech & (((asg["who"] == k) & np.isin(st, (SP.SPEAKING, SP.MISMATCH)))
+                             | ((st == SP.OFFSCREEN) & (top == k) & (mot[k] >= motion_t)))
+            if mine.sum() < self.DUB_MIN_SPEECH_S * 25:
+                continue
+            m = m[:T]
+            j = np.minimum((np.arange(len(m)) / 25 * fps).astype(int), n_frames - 1)
+            acc, cnt = np.zeros(2 * S + 1), 0
+            for a, b in runs(tr.visible[j], int(self.MIN_LIP_RUN_S * 25)):
+                sel = np.where(mine[a:b])[0]
+                if not len(sel):
+                    continue
+                v, au = sync_features(self.sync, m[a:b], wav, self.device, start_frame=a)
+                for o in range(-S, S + 1):
+                    acc[o + S] += float((v[sel] * au[sel + S + o]).sum())
+                cnt += len(sel)
+            if cnt >= self.DUB_MIN_SPEECH_S * 25:
+                sims = acc / cnt
+                out[k] = (float(sims[S - 2:S + 3].max() - np.median(sims)), mine)   # +-2 frames: A/V delay
+        return out
 
     # ------------------------------------------------------------------ main entry
     def analyze(self, path: str | Path, progress=None, max_seconds: float | None = None,
@@ -389,6 +429,18 @@ class Analyzer:
         tl_fused = self.fusion.frame_prob(tl_voice, tl_face, tl_lip)
         segments = [s for s in FU.segments_from_scores(tl_fused, thresholds=(0.5, 0.7, 0.9)) if s[2] >= 0.5]
         verdict = "FAKE" if prob >= threshold else "REAL"
+        dubbed = {k: v for k, v in (lipres or {}).get("dub", {}).items() if v[0] < self.DUB_CONF}
+        if dubbed:
+            for j, (c, spoken) in dubbed.items():
+                k = lip_ok[j]
+                notes.append(f"{labels[k]}: the voice does not match their lips over {spoken.sum() / 25:.1f} s of "
+                             f"speech (sync {c:+.2f}, a real speaker scores about +0.2 or more): "
+                             "the voice was likely swapped or dubbed.")
+                segments += [(s_, e_, 0.9) for s_, e_ in
+                             ((a / 25, b / 25) for a, b in runs(spoken, 5))]
+            # the clip-level fusion was fitted on LAV-DF, where voice-swaps keep the lips in sync with
+            # the new words; a clear whole-speech mismatch is decisive evidence by itself
+            prob, verdict = max(prob, 0.9), "FAKE"
         if verdict == "FAKE" and not segments:
             # the per-second fusion leans on the voice; for a fake the clip-level model caught through
             # another detector (often a face-only fake), mark the seconds that detector flags itself
@@ -435,7 +487,14 @@ class Analyzer:
             return lip["clip_max"]
         st = lipres["state"]
         talk = np.isin(st, (SP.SPEAKING, SP.MISMATCH)).sum()
-        return float((st == SP.MISMATCH).sum() / talk) if talk else 0.0
+        if not talk:
+            return 0.0
+        bad = st == SP.MISMATCH
+        talk = np.isin(st, (SP.SPEAKING, SP.MISMATCH))
+        for j, (c, mine) in lipres.get("dub", {}).items():
+            if c < self.DUB_CONF:
+                bad, talk = bad | mine, talk | mine
+        return float(bad.sum() / talk.sum())
 
     def _person_rows(self, tracks, labels, per_face, lipres, lip_ok, fps, n_frames) -> list[dict]:
         rows = []
@@ -453,5 +512,11 @@ class Analyzer:
                 st, who = lipres["state"], lipres["who_person"]
                 row["speaking_s"] = float(((st == SP.SPEAKING) & (who == k)).sum() / 25)
                 row["mismatch_s"] = float(((st == SP.MISMATCH) & (who == k)).sum() / 25)
+                j = lip_ok.index(k) if k in lip_ok else None
+                d = lipres.get("dub", {}).get(j) if j is not None else None
+                row["dub_conf"] = d[0] if d else None
+                if d and d[0] < self.DUB_CONF:
+                    row["mismatch_s"] = float(d[1].sum() / 25)
+                    row["speaking_s"] = max(row["speaking_s"], row["mismatch_s"])
             rows.append(row)
         return rows

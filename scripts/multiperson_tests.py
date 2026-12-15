@@ -28,7 +28,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 EXPECT = {"A_turn_taking": "REAL", "B_offscreen_voice": "REAL", "C_face_fake": "FAKE",
           "D_voice_fake": "FAKE", "E_wrong_audio": "FAKE", "G_talk_and_listener": "REAL",
-          "F_two_talk_at_once": "REAL", "I_two_people_four_voices": "REAL"}
+          "F_two_talk_at_once": "REAL", "I_two_people_four_voices": "REAL",
+          "J_two_people_one_dubbed": "FAKE"}
 JITTER = "crop=200:200:12+6*sin(2*PI*t/3):12+4*sin(2*PI*t/2.3),scale=224:224,format=yuv420p"
 
 
@@ -85,6 +86,11 @@ def make(demo: Path, out: Path):
             "[0:a]atrim=0:4,asetpts=N/SR/TB[a];[1:a]atrim=0:4,asetpts=N/SR/TB[b];[a][b]concat=n=2:v=0:a=1[o]",
             "-map", "[o]", "-ar", 16000, t / "turn.wav")
         compose(t / "left.mp4", t / "right.mp4", t / "turn.wav", 8, out / "A_turn_taking.mp4")
+        # same turn taking, but Person 2's turn is dubbed: their lips move, the words come from a different man
+        run("-t", 4, "-i", real1, "-t", 4, "-i", face_fake, "-filter_complex",
+            "[0:a]atrim=0:4,asetpts=N/SR/TB[a];[1:a]atrim=0:4,asetpts=N/SR/TB[b];[a][b]concat=n=2:v=0:a=1[o]",
+            "-map", "[o]", "-ar", 16000, t / "dub.wav")
+        compose(t / "left.mp4", t / "right.mp4", t / "dub.wav", 8, out / "J_two_people_one_dubbed.mp4")
     print(f"test videos written to {out}")
 
 
