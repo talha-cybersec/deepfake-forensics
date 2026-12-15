@@ -389,6 +389,17 @@ class Analyzer:
         tl_fused = self.fusion.frame_prob(tl_voice, tl_face, tl_lip)
         segments = [s for s in FU.segments_from_scores(tl_fused, thresholds=(0.5, 0.7, 0.9)) if s[2] >= 0.5]
         verdict = "FAKE" if prob >= threshold else "REAL"
+        if verdict == "FAKE" and not segments:
+            # the per-second fusion leans on the voice; for a fake the clip-level model caught through
+            # another detector (often a face-only fake), mark the seconds that detector flags itself
+            lead = max(((n, v) for n, v in (("Face", face and face["video_prob"]), ("Voice", voice and voice["score_max"]))
+                        if v is not None), key=lambda x: x[1], default=None)
+            tl_lead = {"Face": tl_face, "Voice": tl_voice}.get(lead[0]) if lead else None
+            if tl_lead is not None and np.isfinite(tl_lead).any():
+                segments = [s for s in FU.segments_from_scores(np.nan_to_num(tl_lead), thresholds=(0.7, 0.9))
+                            if s[2] >= 0.7]
+                if segments:
+                    notes.append(f"Suspicious seconds marked from the {lead[0].lower()} detector's own timeline.")
         if face is None and voice is None and lip is None:
             verdict = "INCONCLUSIVE"
             notes.append("No detector could be used reliably on this video, so no verdict is given.")
@@ -404,7 +415,7 @@ class Analyzer:
             verdict=verdict, fake_probability=prob, threshold=threshold,
             branch_scores={"Voice": scores["voice_max"] if voice else None,
                            "Face": scores["face_temporal"] if face else None,
-                           "Lip-sync": scores["lip_max"] if lip else None},
+                           "Lip-sync": self._lip_display(lip, lipres)},
             segments=segments, timeline_t=grid_t,
             timeline={"Voice": tl_voice, "Face": tl_face, "Lip-sync": tl_lip, "Fusion": tl_fused},
             face_frames=frames, notes=notes, persons=persons, speakers=spk,
@@ -413,6 +424,18 @@ class Analyzer:
                   "speech_fraction": speech["speech_fraction"],
                   "speech_seconds": speech["speech_seconds"], "detectors_used": ran},
         )
+
+    def _lip_display(self, lip, lipres):
+        """Lip-sync bar in the app. With the lip-reading model: the share of on-screen speech whose
+        lips clearly do not match the sound (0 on a normal video), which reads more plainly than
+        the calibrated window score the fusion uses."""
+        if lip is None:
+            return None
+        if self.sync is None or lipres is None:
+            return lip["clip_max"]
+        st = lipres["state"]
+        talk = np.isin(st, (SP.SPEAKING, SP.MISMATCH)).sum()
+        return float((st == SP.MISMATCH).sum() / talk) if talk else 0.0
 
     def _person_rows(self, tracks, labels, per_face, lipres, lip_ok, fps, n_frames) -> list[dict]:
         rows = []

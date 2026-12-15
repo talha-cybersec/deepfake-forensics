@@ -27,7 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 EXPECT = {"A_turn_taking": "REAL", "B_offscreen_voice": "REAL", "C_face_fake": "FAKE",
-          "D_voice_fake": "FAKE", "E_wrong_audio": "FAKE", "G_talk_and_listener": "REAL"}
+          "D_voice_fake": "FAKE", "E_wrong_audio": "FAKE", "G_talk_and_listener": "REAL",
+          "F_two_talk_at_once": "REAL", "I_two_people_four_voices": "REAL"}
 JITTER = "crop=200:200:12+6*sin(2*PI*t/3):12+4*sin(2*PI*t/2.3),scale=224:224,format=yuv420p"
 
 

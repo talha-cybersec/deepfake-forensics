@@ -138,13 +138,15 @@ def assign(lip_prob: np.ndarray, activity: np.ndarray, speech: np.ndarray, reads
 
 
 def assign_sync(lip_prob: np.ndarray, motion: np.ndarray, speech: np.ndarray, motion_t: float,
-                match_t: float = MATCH_T, min_mismatch_s: float = 1.0) -> dict:
+                match_t: float = MATCH_T, mismatch_t: float = 0.85, min_mismatch_s: float = 1.0) -> dict:
     """Who is speaking, with the lip-reading sync model (syncnet.pt).
 
     lip_prob (P, T): probability that face p's lips do NOT fit the sound (NaN = not on screen).
     motion (P, T): how much each mouth moves (1 s average); motion_t: 'clearly moving' level.
-    A face whose lips fit the sound is the speaker. If none fits: a clearly moving mouth means
-    the lips do not match the words (a dub or a lip-sync fake); otherwise the voice is off-screen.
+    A face whose lips fit the sound is the speaker. If none fits: a clearly moving mouth whose
+    lips clearly miss the sound (probability >= mismatch_t) means the lips do not match the words
+    (a dub or a lip-sync fake); a weaker miss is still counted as that person talking; no moving
+    mouth means the voice is off-screen.
     Short 'mismatch' moments (< min_mismatch_s) are treated as off-screen: one bad second is noise.
     """
     P, T = lip_prob.shape
@@ -171,7 +173,8 @@ def assign_sync(lip_prob: np.ndarray, motion: np.ndarray, speech: np.ndarray, mo
         mv = vis & (motion[:, t] >= motion_t)
         if mv.any():
             j = int(np.argmax(np.where(mv, motion[:, t], -np.inf)))
-            state[t], who[t], lip[t] = MISMATCH, j, p[j]
+            # only a clear miss counts as 'lips do not match'; a weak one is still that person talking
+            state[t], who[t], lip[t] = (MISMATCH if p[j] >= mismatch_t else SPEAKING), j, p[j]
         else:
             state[t] = OFFSCREEN
     e = np.diff(np.concatenate([[0], (state == MISMATCH).astype(np.int8), [0]]))
