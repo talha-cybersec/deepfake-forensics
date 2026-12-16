@@ -1,0 +1,9 @@
+file,type,expected,fake_seconds,duration_s,lavdf_id,system_score
+01_real.mp4,real,REAL - no manipulation,-,6.1,test_001494,0.0
+02_real.mp4,real,REAL - no manipulation,-,6.1,test_091850,0.0
+03_voice_fake.mp4,voice_fake,"FAKE - voice bar high, red seconds on timeline",3.7-4.3 s,6.2,test_001685,1.0
+04_voice_fake.mp4,voice_fake,"FAKE - voice bar high, red seconds on timeline",4.8-5.6 s,6.2,test_000125,1.0
+05_face_fake.mp4,face_fake,"FAKE - face/lip-sync bar high, red seconds on timeline",2.7-3.5 s,8.4,test_090199,1.0
+06_face_fake.mp4,face_fake,"FAKE - face/lip-sync bar high, red seconds on timeline",4.5-5.9 s,7.7,test_091692,1.0
+07_both_fake.mp4,both_fake,"FAKE - voice and face high, red seconds on timeline",4.1-4.9 s,6.1,test_090310,1.0
+08_both_fake.mp4,both_fake,"FAKE - voice and face high, red seconds on timeline",5.2-6.1 s,8.4,test_095989,1.0

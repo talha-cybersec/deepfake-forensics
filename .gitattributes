@@ -1,0 +1,5 @@
+*.bat -text
+*.sh text eol=lf
+*.onnx binary
+*.pt binary
+models/voice_parts/* binary

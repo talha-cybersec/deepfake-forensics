@@ -1,0 +1,28 @@
+DEEPFAKE AND AI-VOICE FORENSICS DETECTOR - HOW TO RUN
+=====================================================
+
+FIRST TIME (one time only)
+1. Download the project from GitHub (Code > Download ZIP, or git clone) and open the folder
+2. Install Python 3.11 from https://www.python.org/downloads/release/python-3119/
+   and tick "Add python.exe to PATH" during install
+3. Double-click SETUP.bat (needs internet, about 10-15 minutes)
+
+EVERY TIME
+1. Double-click RUN_APP.bat
+2. Wait until the black window shows "Running on local URL: http://127.0.0.1:7860"
+   (about 1 minute; the first start is a little longer because the voice model is joined
+   from its 7 parts)
+3. Open http://127.0.0.1:7860 in your browser (Edge or Chrome)
+4. Drag a video into the box and click "Analyse video"
+5. To stop: close the black window
+
+Optional: double-click CREATE_DESKTOP_ICON.bat to put an icon on your desktop.
+
+WHAT IS IN THE FOLDER
+app\        the web app (app.py)
+src\dff\    the detector code (face, voice, lip-sync, fusion, multi-person)
+scripts\    training and test scripts
+notebooks\  the Kaggle notebooks used for training (dff-01 to dff-13)
+models\     the trained models (face, voice, syncnet lip-reading, fusion)
+demo\       list of the demo clips with the expected results
+docs\       report, proposal, demo guide, results

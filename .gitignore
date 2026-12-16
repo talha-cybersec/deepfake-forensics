@@ -4,6 +4,9 @@
 *.zip
 *.ckpt
 *.pt
+!/models/*.pt
+/models/voice.pt
+*.tmp
 __pycache__/
 *.egg-info/
 .venv/

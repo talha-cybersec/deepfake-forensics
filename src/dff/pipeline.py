@@ -36,6 +36,7 @@ from dff.video import faces as F
 from dff.video.people import runs, track_all_faces
 from dff.video.face_data import to_tensor
 from dff.video.face_model import FrameDetector, TemporalHead
+from dff.weights import ensure_voice
 
 
 @dataclass
@@ -111,7 +112,7 @@ class Analyzer:
         self.cam = GradCAM(self.face)
 
         self.voice = None
-        if load_voice and (d / "voice.pt").exists():
+        if load_voice and ensure_voice(d).exists():
             vck = torch.load(d / "voice.pt", map_location="cpu", weights_only=False)
             cfg = vck.get("ssl_config")
             if cfg is not None:
