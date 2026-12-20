@@ -460,6 +460,20 @@ class Analyzer:
         persons = self._person_rows(tracks, labels, per_face, lipres, lip_ok, fps, n_frames)
         spk = SP.to_segments(lipres["state"], lipres["who_person"], labels) if lipres is not None else []
         frames = face["frames"] if face else []
+        if self.sync is not None and lipres is not None and lip is not None:
+            def fit(x):
+                out = np.zeros(n25, bool)
+                x = np.asarray(x)[:n25]
+                out[:len(x)] = x
+                return out
+            st = np.asarray(lipres["state"])
+            show = np.full(n25, np.nan)
+            show[fit(st == SP.SPEAKING)] = 0.0
+            bad = fit(st == SP.MISMATCH)
+            for _, m in dubbed.values():
+                bad |= fit(m)
+            show[bad] = 1.0
+            tl_lip = show          # chart only: 0 = lips match the voice, 1 = they don't (fusion used the raw score)
         if face is not None and len(per_face) > 1:
             notes.append(f"{len(tracks)} people found. Face heatmaps show {labels[face_who]} "
                          "(the most suspicious face).")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,22 @@ BRANCH_INFO = {"Voice": "AI-cloned / synthetic speech", "Face": "manipulated fac
                "Lip-sync": "lips not matching the speech"}
 PERSON = ["#6b4bd6", "#c2387d", "#2c9aa6", "#8a6d1f", "#4f7d2a", "#b5532d"]   # Person 1, 2, ... (fixed order)
 OFFSCREEN, OVERLAP = "#9a9893", "#d9a441"
+
+_LIGHT = {"INK": INK, "INK2": INK2, "GRID": GRID, "SURFACE": SURFACE, "SERIES": dict(SERIES)}
+_DARK = {"INK": "#ececf1", "INK2": "#9b9ba8", "GRID": "#26262e", "SURFACE": "#111116",
+         "SERIES": {"Voice": "#4ea1ff", "Face": "#ff8a4c", "Lip-sync": "#3ddc97", "Fusion": "#f5f5f7"}}
+
+
+@contextmanager
+def _palette(dark: bool):
+    """Draw with the dark dashboard colours (app) or the light print colours (PDF)."""
+    g = globals()
+    old = {k: g[k] for k in _LIGHT}
+    g.update(_DARK if dark else _LIGHT)
+    try:
+        yield
+    finally:
+        g.update(old)
 
 
 def person_color(label: str) -> str:
@@ -61,10 +78,20 @@ def _style(ax):
 def draw_timeline(ax, r, legend_below: float = -0.22):
     _style(ax)
     t = r.timeline_t
-    for s, e, c in r.segments:
-        ax.axvspan(s, e, color=STATUS["FAKE"], alpha=0.13, linewidth=0)
-        ax.annotate(f"fake? {c:.0%}", ((s + e) / 2, 1.02), ha="center", fontsize=8, color=INK2,
-                    annotation_clip=False)
+    spans = []
+    for s, e, c in sorted(r.segments):
+        if spans and s <= spans[-1][1]:
+            spans[-1] = [spans[-1][0], max(spans[-1][1], e), max(spans[-1][2], c)]
+        else:
+            spans.append([s, e, c])
+    gap = 0.09 * max(t[-1] if len(t) else 1, 1e-3)
+    last = -1e9
+    for s, e, c in spans:
+        ax.axvspan(s, e, color=STATUS["FAKE"], alpha=0.13 if SURFACE == _LIGHT["SURFACE"] else 0.28, linewidth=0)
+        if (s + e) / 2 - last >= gap:
+            ax.annotate(f"fake? {c:.0%}", ((s + e) / 2, 1.02), ha="center", fontsize=8, color=INK2,
+                        annotation_clip=False)
+            last = (s + e) / 2
     for name in ("Voice", "Face", "Lip-sync"):
         y = r.timeline[name]
         if np.isfinite(y).any():
@@ -76,7 +103,19 @@ def draw_timeline(ax, r, legend_below: float = -0.22):
     ax.legend(frameon=False, ncol=4, fontsize=8, loc="upper left", bbox_to_anchor=(0, legend_below), labelcolor=INK)
 
 
-def timeline_figure(r, figsize=(9, 3.2)):
+def timeline_figure(r, figsize=(9, 3.2), dark: bool = False):
+    with _palette(dark):
+        fig = _timeline_figure(r, figsize)
+    if dark:
+        for ax in fig.axes:
+            leg = ax.get_legend()
+            if leg is not None:
+                for txt in leg.get_texts():
+                    txt.set_color(_DARK["INK"])
+    return fig
+
+
+def _timeline_figure(r, figsize):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
