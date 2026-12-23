@@ -267,8 +267,10 @@ def verdict_html(r) -> str:
     color = {"fake": "var(--dff-fake)", "real": "var(--dff-real)", "unsure": "var(--dff-unsure)"}[kind]
     tag = {"fake": "Manipulation detected", "real": "Authentic", "unsure": "Needs review"}[kind]
     title = {"fake": "Likely FAKE", "real": "Looks REAL", "unsure": "Inconclusive"}[kind]
-    sub = {"fake": "The detectors found evidence that this video was manipulated with AI.",
-           "real": "No sign of AI manipulation was found in the face, the voice or the lips.",
+    sub = {"fake": f"Fake score {r.fake_probability:.0%} is above the {r.threshold:.0%} limit: the detectors "
+                   "found evidence that this video was manipulated with AI.",
+           "real": f"Fake score {r.fake_probability:.0%} is below the {r.threshold:.0%} limit: no sign of AI "
+                   "manipulation in the face, the voice or the lips.",
            "unsure": "The evidence is weak or mixed. Review the flagged parts by hand."}[kind]
     stats = [("Threshold", f"{r.threshold:.0%}"),
              ("Fake segments", str(len(r.segments))), ("People", str(len(getattr(r, "persons", []) or []))),

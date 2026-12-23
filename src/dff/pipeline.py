@@ -92,6 +92,7 @@ class Analyzer:
     DUB_MIN_FACE_PX = 100     # dub check (voice swapped): only clear faces
     DUB_MIN_SPEECH_S = 1.5    # ... that speak for at least 1.5 s in total
     DUB_CONF = 0.10           # whole-speech sync confidence below this = the voice is not this person's
+    DUB_MAX_YAW = 0.25        # nose offset from the eyes' centre / eye distance: above = face turned, lips not judged
     MIN_SPEECH_S = 0.5        # voice / lip-sync need some actual speech
     MIN_LIP_SPEECH = 0.15     # ... and lip-sync needs speech in a fair part of the clip
     def __init__(self, model_dir: str | Path, device: str | None = None, load_voice: bool = True):
@@ -282,12 +283,23 @@ class Analyzer:
         for k, (tr, m) in enumerate(zip(tracks, mouths)):
             if tr.size_px < self.DUB_MIN_FACE_PX:
                 continue
-            mine = speech & (((asg["who"] == k) & np.isin(st, (SP.SPEAKING, SP.MISMATCH)))
-                             | ((st == SP.OFFSCREEN) & (top == k) & (mot[k] >= motion_t)))
-            if mine.sum() < self.DUB_MIN_SPEECH_S * 25:
-                continue
             m = m[:T]
             j = np.minimum((np.arange(len(m)) / 25 * fps).astype(int), n_frames - 1)
+            # only moments where the face was really found (detection runs every few frames), never the
+            # frames the tracker bridged across: there the "mouth" may be a hand, a blur or the background
+            near = max(2, int(round(fps / 12)))
+            seen = np.convolve(tr.detected.astype(float), np.ones(2 * near + 1), "same") > 0
+            lms = tr.lms[j]
+            with np.errstate(invalid="ignore", divide="ignore"):
+                eye_d = np.abs(lms[:, 0, 0] - lms[:, 1, 0])
+                yaw = np.abs(lms[:, 2, 0] - (lms[:, 0, 0] + lms[:, 1, 0]) / 2) / eye_d
+            frontal = np.nan_to_num(yaw, nan=9.0) <= self.DUB_MAX_YAW     # lips are only readable face-on
+            seen = seen[j] & frontal
+            seen = np.pad(seen, (0, max(0, T - len(seen))))[:T]
+            mine = speech & seen & (((asg["who"] == k) & np.isin(st, (SP.SPEAKING, SP.MISMATCH)))
+                                    | ((st == SP.OFFSCREEN) & (top == k) & (mot[k] >= motion_t)))
+            if mine.sum() < self.DUB_MIN_SPEECH_S * 25:
+                continue
             acc, cnt = np.zeros(2 * S + 1), 0
             for a, b in runs(tr.visible[j], int(self.MIN_LIP_RUN_S * 25)):
                 sel = np.where(mine[a:b])[0]
